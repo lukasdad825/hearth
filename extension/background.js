@@ -3,7 +3,9 @@
 // reports open tabs and visited sites, and carries out teacher commands.
 'use strict';
 
-const RULE = { LOCK: 1, BLOCK_ALL: 2, BLOCK: 3, ALLOW: 4, RISK: 5, G_OK: 10, G_FIX: 11, B_OK: 12, B_FIX: 13, D_OK: 14, D_FIX: 15, YT: 16 };
+const RULE = { LOCK: 1, BLOCK_ALL: 2, BLOCK: 3, ALLOW: 4, RISK: 5, G_OK: 10, G_FIX: 11, B_OK: 12, B_FIX: 13, D_OK: 14, D_FIX: 15, YT: 16, PATH_BLOCK: 100, PATH_ALLOW: 300, KEYWORD: 500 };
+const RISKY_FILES = /\.(exe|msi|apk|dmg|pkg|bat|cmd|scr|jar|vbs|ps1|crx|iso|torrent|appx|msix)$/i;
+const reEsc = s => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 const ESSENTIAL = ['accounts.google.com', 'accounts.youtube.com', 'login.microsoftonline.com'];
 let ws = null, cfg = null, connecting = false, thumbTimer = null, tabsTimer = null, lastNav = {}, lastThumbSize = 0;
 
@@ -56,6 +58,8 @@ const send = m => { if (ws && ws.readyState === 1) ws.send(JSON.stringify(m)); }
 
 async function handle(m) {
   if (m.type === 'config') return applyConfig(m.config);
+  if (m.type === 'pass') { await chrome.storage.local.set({ pass: m.pass, passError: null }); updateBadge(); return; }
+  if (m.type === 'passError') { await chrome.storage.local.set({ passError: m.error }); return; }
   if (m.type === 'reenroll') { await chrome.storage.local.remove(['token']); ws?.close(); return; }
   if (m.type === 'cmd') {
     if (m.cmd === 'push' && /^https?:\/\//.test(m.url)) {
@@ -86,17 +90,28 @@ async function applyConfig(c) {
   if (c.mode === 'lock') {
     rules.push({ id: RULE.LOCK, priority: 100, action: { type: 'redirect', redirect: { extensionPath: '/lock.html' } }, condition: { regexFilter: '^https?://', resourceTypes: main } });
   }
-  if (c.mode === 'filter' || c.mode === 'focus' || c.mode === 'lock') {
+  if (['filter', 'focus', 'lock', 'allowonly'].includes(c.mode)) {
     if (c.riskDomains?.length) rules.push({ id: RULE.RISK, priority: 50, action: redirectTo, condition: { regexFilter: '^https?://.*', requestDomains: c.riskDomains, resourceTypes: main } });
-    if (c.mode === 'focus') {
+    if (c.mode === 'focus' || c.mode === 'allowonly') {
+      const ok = c.mode === 'focus' ? c.focusDomains : c.allowOnlyDomains;
       rules.push({ id: RULE.BLOCK_ALL, priority: 10, action: redirectTo, condition: { regexFilter: '^https?://.*', resourceTypes: main } });
-      rules.push({ id: RULE.ALLOW, priority: 20, action: { type: 'allow' }, condition: { requestDomains: [...c.focusDomains, ...ESSENTIAL], resourceTypes: main } });
+      rules.push({ id: RULE.ALLOW, priority: 20, action: { type: 'allow' }, condition: { requestDomains: [...ok, ...ESSENTIAL], resourceTypes: main } });
     } else {
       if (c.blockDomains?.length) rules.push({ id: RULE.BLOCK, priority: 10, action: redirectTo, condition: { regexFilter: '^https?://.*', requestDomains: c.blockDomains, resourceTypes: main } });
       if (c.allowDomains?.length) rules.push({ id: RULE.ALLOW, priority: 20, action: { type: 'allow' }, condition: { requestDomains: c.allowDomains, resourceTypes: main } });
     }
+    // Path rules (e.g. youtube.com/shorts) and keywords, Chromebook-only refinements
+    (c.blockPaths || []).slice(0, 150).forEach((e, i) => { const [d, ...rest] = e.split('/');
+      rules.push({ id: RULE.PATH_BLOCK + i, priority: 25, action: redirectTo, condition: { regexFilter: `^https?://([^/]*\\.)?${reEsc(d)}/${reEsc(rest.join('/'))}([/?#].*)?$`, isUrlFilterCaseSensitive: false, resourceTypes: main } }); });
+    (c.allowPaths || []).slice(0, 150).forEach((e, i) => { const [d, ...rest] = e.split('/');
+      rules.push({ id: RULE.PATH_ALLOW + i, priority: 30, action: { type: 'allow' }, condition: { regexFilter: `^https?://([^/]*\\.)?${reEsc(d)}/${reEsc(rest.join('/'))}([/?#].*)?$`, isUrlFilterCaseSensitive: false, resourceTypes: main } }); });
+    if (c.mode !== 'lock') (c.keywords || []).slice(0, 100).forEach((k, i) => {
+      rules.push({ id: RULE.KEYWORD + i, priority: 60, action: redirectTo, condition: { regexFilter: '^https?://.*' + k.split(/\s+/).map(reEsc).join('(\\+|%20|-|_| )') + '.*', isUrlFilterCaseSensitive: false, resourceTypes: main } }); });
+    const reachYT = c.mode === 'filter' ? !c.blockDomains.includes('youtube.com') : c.mode === 'focus' ? c.focusDomains.some(f => f === 'youtube.com') : c.mode === 'allowonly' ? c.allowOnlyDomains.includes('youtube.com') : false;
+    if (c.youtube && c.youtube !== 'off' && reachYT) rules.push({ id: RULE.YT, priority: 45, action: { type: 'modifyHeaders', requestHeaders: [{ header: 'YouTube-Restrict', operation: 'set', value: c.youtube === 'strict' ? 'Strict' : 'Moderate' }] },
+      condition: { requestDomains: ['youtube.com', 'youtube-nocookie.com', 'youtubei.googleapis.com'], resourceTypes: ['main_frame', 'sub_frame', 'xmlhttprequest'] } });
     if (c.safeSearch) {
-      const reachable = d => c.mode === 'focus' ? c.focusDomains.some(f => d === f || d.endsWith('.' + f)) : !c.blockDomains.includes(d);
+      const reachable = d => c.mode === 'focus' ? c.focusDomains.some(f => d === f || d.endsWith('.' + f)) : c.mode === 'allowonly' ? c.allowOnlyDomains.includes(d) : !c.blockDomains.includes(d);
       const ss = (okId, fixId, domain, path, key, value) => {
         if (!reachable(domain)) return;
         rules.push({ id: okId, priority: 41, action: { type: 'allow' }, condition: { regexFilter: `[?&]${key}=${value}(&|$)`, requestDomains: [domain], resourceTypes: main } });
@@ -105,24 +120,26 @@ async function applyConfig(c) {
       ss(RULE.G_OK, RULE.G_FIX, 'google.com', '/search?', 'safe', 'active');
       ss(RULE.B_OK, RULE.B_FIX, 'bing.com', '/search?', 'adlt', 'strict');
       ss(RULE.D_OK, RULE.D_FIX, 'duckduckgo.com', '/?', 'kp', '1');
-      if (reachable('youtube.com')) rules.push({ id: RULE.YT, priority: 45, action: { type: 'modifyHeaders', requestHeaders: [{ header: 'YouTube-Restrict', operation: 'set', value: 'Moderate' }] },
-        condition: { requestDomains: ['youtube.com', 'youtube-nocookie.com', 'youtubei.googleapis.com'], resourceTypes: ['main_frame', 'sub_frame', 'xmlhttprequest'] } });
     }
   }
   const old = await chrome.declarativeNetRequest.getDynamicRules();
   await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: old.map(r => r.id), addRules: rules });
 
-  // Badge
-  const off = c.mode === 'off';
-  await chrome.action.setIcon({ path: { 16: `icons/${off ? 'off' : 'icon'}16.png`, 32: `icons/${off ? 'off' : 'icon'}32.png` } });
-  await chrome.action.setBadgeText({ text: off ? 'OFF' : c.mode === 'lock' ? 'LOCK' : c.mode === 'focus' ? 'FOCUS' : '' });
-  await chrome.action.setBadgeBackgroundColor({ color: off ? '#9aa3b4' : c.mode === 'lock' ? '#f6a272' : '#3d9cf5' });
-  await chrome.action.setTitle({ title: `Managed by Hearth${c.school ? ' · ' + c.school : ''}${off ? ' (filter off for ' + c.offClass + ')' : ''}` });
-
+  await updateBadge();
+  if (c.monitor === false) { stopThumbs(); send({ type: 'tabs', tabs: [] }); }
   if (c.mode === 'lock' && !wasLocked) await lockOpenTabs();
   if (c.mode !== 'lock' && wasLocked) await unlockTabs();
   await enforceOnOpenTabs();
-  c.watch ? startThumbs() : stopThumbs();
+  c.watch && c.monitor !== false ? startThumbs() : stopThumbs();
+}
+
+async function updateBadge() {
+  const c = cfg || {}; const { pass } = await chrome.storage.local.get('pass');
+  const off = c.mode === 'off', onPass = pass && pass.status === 'active';
+  await chrome.action.setIcon({ path: { 16: `icons/${off ? 'off' : 'icon'}16.png`, 32: `icons/${off ? 'off' : 'icon'}32.png` } });
+  await chrome.action.setBadgeText({ text: onPass ? 'PASS' : off ? 'OFF' : c.mode === 'lock' ? 'LOCK' : c.mode === 'focus' ? 'FOCUS' : '' });
+  await chrome.action.setBadgeBackgroundColor({ color: onPass ? '#43b08f' : off ? '#9aa3b4' : c.mode === 'lock' ? '#f6a272' : '#3d9cf5' });
+  await chrome.action.setTitle({ title: `Managed by Hearth${c.school ? ' · ' + c.school : ''}${off ? ' (Hearth is off for ' + c.offClass + ')' : ''}` });
 }
 
 // Lock: send each window's active web tab to the lock page, remembering where it was.
@@ -164,7 +181,15 @@ function reasonFor(url) {
   const h = hostOf(url); if (!h) return null;
   if (under(h, cfg.riskDomains)) return categoryOf(h) || 'Blocked';
   if (cfg.mode === 'focus') return under(h, [...cfg.focusDomains, ...ESSENTIAL]) ? null : 'Class focus';
+  const pathHit = list => (list || []).some(e => { const [d, ...r] = e.split('/'); let u; try { u = new URL(url); } catch { return false; }
+    return under(h, [d]) && (u.pathname.toLowerCase() + '/').startsWith('/' + r.join('/').toLowerCase() + '/'); });
+  if (pathHit(cfg.allowPaths)) return null;
+  if (pathHit(cfg.blockPaths)) return 'Blocked page';
+  if (cfg.mode === 'allowonly') return under(h, [...cfg.allowOnlyDomains, ...ESSENTIAL]) ? null : 'Not on the approved list';
   if (under(h, cfg.allowDomains)) return null;
+  const dec = (() => { try { return decodeURIComponent(url).toLowerCase(); } catch { return url.toLowerCase(); } })();
+  const kw = (cfg.keywords || []).find(k => dec.replace(/%20|[+_-]/g, ' ').includes(k));
+  if (kw) return 'Keyword';
   if (under(h, cfg.blockDomains)) return categoryOf(h) || 'Blocked site';
   return null;
 }
@@ -177,6 +202,7 @@ function categoryOf(h) {
 async function sendTabs() {
   clearTimeout(tabsTimer);
   tabsTimer = setTimeout(async () => {
+    if (cfg?.monitor === false) return send({ type: 'tabs', tabs: [] });
     const [tabs, win] = await Promise.all([chrome.tabs.query({}), chrome.windows.getLastFocused().catch(() => null)]);
     const blockedPage = chrome.runtime.getURL('blocked.html');
     send({ type: 'tabs', tabs: tabs.filter(t => !(t.url || '').startsWith('chrome://') || t.active).map(t => {
@@ -201,7 +227,7 @@ chrome.tabs.onActivated.addListener(async ({ tabId }) => {
 });
 chrome.windows.onFocusChanged.addListener(sendTabs);
 chrome.webNavigation.onCompleted.addListener(async d => {
-  if (d.frameId !== 0 || !/^https?:/.test(d.url)) return;
+  if (d.frameId !== 0 || !/^https?:/.test(d.url) || cfg?.monitor === false) return;
   const key = d.tabId + d.url;
   if (lastNav[key] && Date.now() - lastNav[key] < 5000) return;
   lastNav[key] = Date.now();
@@ -233,9 +259,14 @@ async function captureThumb() {
 chrome.runtime.onMessage.addListener((m, sender, reply) => {
   if (m.type === 'blockedHit') {
     const reason = reasonFor(m.url) || 'Blocked';
-    send({ type: 'nav', url: m.url, title: 'Blocked', blocked: reason });
+    if (cfg?.monitor !== false) send({ type: 'nav', url: m.url, title: 'Blocked', blocked: reason });
     sendTabs();
-    reply({ reason, policy: cfg?.policyName, school: cfg?.school, focusClass: cfg?.focusClass });
+    reply({ reason, policy: cfg?.policyName, school: cfg?.school, focusClass: cfg?.focusClass, message: cfg?.blockMessage, afterHours: cfg?.afterHours });
+  } else if (m.type === 'passRequest') {
+    chrome.storage.local.set({ passError: null });
+    send({ type: 'passRequest', dest: m.dest, classId: m.classId }); reply({ ok: !!ws && ws.readyState === 1 });
+  } else if (m.type === 'passBack') {
+    send({ type: 'passBack' }); reply({ ok: true });
   } else if (m.type === 'request') {
     send({ type: 'request', url: m.url, reason: m.reason });
     reply({ ok: !!ws && ws.readyState === 1 });
@@ -243,6 +274,16 @@ chrome.runtime.onMessage.addListener((m, sender, reply) => {
     chrome.storage.local.remove(['token']).then(() => { ws?.close(); connect(); reply({ ok: true }); });
     return true;
   }
+});
+
+/* ---------- risky downloads ---------- */
+chrome.downloads.onDeterminingFilename.addListener((item, suggest) => {
+  if (cfg?.blockDownloads && cfg.mode !== 'off' && (RISKY_FILES.test(item.filename || '') || RISKY_FILES.test(new URL(item.finalUrl || item.url).pathname))) {
+    chrome.downloads.cancel(item.id).then(() => chrome.downloads.erase({ id: item.id })).catch(() => {});
+    if (cfg.monitor !== false) send({ type: 'nav', url: item.finalUrl || item.url, title: 'Download: ' + (item.filename || ''), blocked: 'Download blocked' });
+    return;
+  }
+  suggest();
 });
 
 /* ---------- lifecycle ---------- */

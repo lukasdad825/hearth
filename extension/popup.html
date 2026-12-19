@@ -1,6 +1,12 @@
 <!DOCTYPE html><html><head><meta charset="utf-8"><link rel="stylesheet" href="page.css">
-<style>body{width:300px;height:auto;background:#fff}.p{padding:16px 18px;text-align:left}h2{font-size:15px;margin:10px 0 4px}</style></head>
+<style>body{width:320px;height:auto;background:#fff}.p{padding:16px 18px;text-align:left}h2{font-size:15px;margin:10px 0 4px}
+.sec{border-top:1px solid #f1f3f7;margin-top:12px;padding-top:12px}.dests{display:grid;grid-template-columns:1fr 1fr;gap:6px;margin:8px 0}
+.dest{border:1px solid #e8ecf2;background:#fff;border-radius:5px;padding:8px;font:inherit;font-size:12.5px;text-align:left;cursor:pointer}
+.dest small{display:block;color:#9aa3b4;font-size:11px}.dest.sel{border-color:#3d9cf5;background:#f4f9ff}
+.big{font-size:34px;font-weight:700;margin:4px 0}.over{color:#d76a6a}select{width:100%;border:1px solid #e8ecf2;border-radius:5px;padding:6px;margin-bottom:8px;font:inherit}
+.btn{width:100%;margin:0}.err{color:#d76a6a;font-size:12px}</style></head>
 <body><div class="p"><span class="chip">Managed by Hearth</span><h2 id="school">Your school</h2>
 <p id="state" style="font-size:13px"></p>
-<p class="muted">Your teachers can see your open tabs and the sites you visit.</p>
+<div class="sec"><b style="font-size:13px">Hall pass</b><div id="pass"></div></div>
+<p class="muted" style="margin-top:10px">Your teachers can see your open tabs and the sites you visit.</p>
 <p class="muted" id="status"></p></div><script src="popup.js"></script></body></html>

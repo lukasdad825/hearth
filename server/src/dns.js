@@ -106,8 +106,11 @@ export const SAFE_TARGETS = [
   [['bing.com', 'www.bing.com'], 'strict.bing.com'],
   [['duckduckgo.com', 'www.duckduckgo.com', 'start.duckduckgo.com'], 'safe.duckduckgo.com']
 ];
-export function safeTarget(name) {
-  for (const [names, t] of SAFE_TARGETS) if (names.includes(name)) return t;
+export function safeTarget(name, safeSearch, youtube = 'moderate') {
+  for (const [names, t] of SAFE_TARGETS) if (names.includes(name)) {
+    if (t === 'restrict.youtube.com') return youtube === 'strict' ? 'restrict.youtube.com' : youtube === 'moderate' ? 'restrictmoderate.youtube.com' : null;
+    return safeSearch ? t : null;
+  }
   return null;
 }
 

@@ -65,6 +65,11 @@ a{color:var(--blue-ink)}
 .offbar{display:flex;align-items:center;gap:12px;background:var(--peach);color:#b8772f;border:1px solid #f7d9b5;border-radius:3px;padding:10px 14px;font-size:12.5px}
 .offbar b{color:#9a5f1f}.offbar .sp{flex:1}
 .screens{display:grid;grid-template-columns:repeat(auto-fill,minmax(190px,1fr));gap:12px}
+.screens.t-s{grid-template-columns:repeat(auto-fill,minmax(145px,1fr));gap:9px}.screens.t-s .acts{display:none!important}
+.screens.t-l{grid-template-columns:repeat(auto-fill,minmax(290px,1fr))}
+.screens.t-xl{grid-template-columns:repeat(auto-fill,minmax(360px,1fr))}
+.modal.wide{width:min(1500px,96vw)}
+.tag{font-size:10px;padding:1px 7px;border-radius:2px;white-space:nowrap}
 .scr{border:1px solid var(--line);border-radius:3px;padding:10px;cursor:pointer;transition:.15s;min-width:0}
 .scr:hover{border-color:#d3dbe7;box-shadow:0 3px 12px rgba(60,80,120,.06)}
 .scr-h{display:flex;align-items:center;gap:8px;margin-bottom:8px;min-width:0}
@@ -155,3 +160,4 @@ table.t select{border:1px solid var(--line);border-radius:3px;padding:3px 6px;ba
 .auth p{color:var(--ink2);margin:0 0 18px}
 .auth .err{color:var(--rose-ink);min-height:18px;font-size:12px;margin-bottom:8px}
 .auth .btn{width:100%;padding:9px}
+.field input[type=checkbox]{display:inline-block;width:auto;margin:0}

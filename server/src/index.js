@@ -21,9 +21,20 @@ if (!S().settings.secret) { S().settings.secret = process.env.SESSION_SECRET || 
 if (!S().settings.enrollCode) { S().settings.enrollCode = crypto.randomBytes(4).toString('hex').toUpperCase(); store.save(); }
 if (!S().settings.retentionDays) { S().settings.retentionDays = 30; store.save(); }
 S().ipadLinks = S().ipadLinks || [];
+S().passes = S().passes || [];
+S().settings.timezone = S().settings.timezone || process.env.SCHOOL_TZ || 'America/New_York';
+if (S().settings.blockMessage == null) S().settings.blockMessage = '';
+S().passSettings = S().passSettings || {
+  destinations: [{ name: 'Restroom', minutes: 5 }, { name: 'Water fountain', minutes: 3 }, { name: 'Nurse', minutes: 15 }, { name: 'Office', minutes: 10 },
+    { name: 'Library', minutes: 15 }, { name: 'Counselor', minutes: 20 }, { name: 'Locker', minutes: 4 }],
+  maxOutPerClass: 2, dailyLimit: 5, requireApproval: true
+};
+const POLICY_DEFAULTS = () => ({ keywords: [], allowOnly: false, youtube: 'moderate', blockDownloads: false,
+  schedule: { enabled: false, start: '15:30', end: '07:30', weekends: true, blockedCats: [...FIXED] } });
+S().policies.forEach(p => { const d = POLICY_DEFAULTS(); for (const k in d) if (p[k] == null) p[k] = d[k]; });
 S().devices.forEach(d => { if (!d.id) d.id = crypto.randomBytes(6).toString('hex'); if (!d.kind) d.kind = 'chromebook'; });
 if (!S().policies.length) {
-  S().policies.push({ id: 'default', name: 'Default', blockedCats: [...FIXED], block: [], allow: [], safeSearch: true });
+  S().policies.push({ id: 'default', name: 'Default', blockedCats: [...FIXED], block: [], allow: [], safeSearch: true, keywords: [], allowOnly: false, youtube: 'moderate', blockDownloads: false, schedule: { enabled: false, start: '15:30', end: '07:30', weekends: true, blockedCats: [...FIXED] } });
   store.save();
 }
 const SECRET = () => process.env.SESSION_SECRET || S().settings.secret;
@@ -60,11 +71,31 @@ const cookieOpts = req => `Path=/; HttpOnly; SameSite=Lax; Max-Age=43200${req.se
 const normDomain = d => String(d || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').split(/[/?#\s]/)[0];
 const validDomain = d => /^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(d);
 const cleanList = arr => [...new Set((arr || []).map(normDomain).filter(validDomain))].slice(0, 2000);
+// Block/allow entries may carry a path, e.g. "youtube.com/shorts". Paths only apply on Chromebooks.
+const normEntry = e => { const v = String(e || '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/^www\./, '').replace(/[?#].*$/, '').replace(/\/+$/, ''); return v; };
+const cleanEntries = arr => [...new Set((arr || []).map(normEntry).filter(v => validDomain(v.split('/')[0])))].slice(0, 2000);
+const domainPart = list => list.filter(e => !e.includes('/'));
+const pathPart = list => list.filter(e => e.includes('/'));
+function localNow() {
+  const parts = Object.fromEntries(new Intl.DateTimeFormat('en-US', { timeZone: S().settings.timezone, hour12: false, weekday: 'short', hour: '2-digit', minute: '2-digit', year: 'numeric', month: '2-digit', day: '2-digit' })
+    .formatToParts(new Date()).map(p => [p.type, p.value]));
+  return { mins: (+parts.hour % 24) * 60 + +parts.minute, dow: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'].indexOf(parts.weekday), day: `${parts.year}-${parts.month}-${parts.day}` };
+}
+const hm = t => { const [h, m] = String(t || '0:0').split(':').map(Number); return (h || 0) * 60 + (m || 0); };
+function afterHours(pol) {
+  const sc = pol.schedule; if (!sc?.enabled) return false;
+  const { mins, dow } = localNow();
+  if (sc.weekends && (dow === 0 || dow === 6)) return true;
+  const a = hm(sc.start), b = hm(sc.end);
+  return a > b ? (mins >= a || mins < b) : (mins >= a && mins < b);
+}
+const dayKey = ts => new Intl.DateTimeFormat('en-CA', { timeZone: S().settings.timezone }).format(new Date(ts));
 const pub = u => ({ id: u.id, email: u.email, name: u.name, role: u.role });
 const classOf = cid => S().classes.find(c => c.id === cid);
 const studentOf = sid => S().students.find(s => s.id === sid);
 const policyOf = pid => S().policies.find(p => p.id === pid) || S().policies[0];
 const classesFor = sid => S().classes.filter(c => c.studentIds.includes(sid));
+const monitoringOff = sid => classesFor(sid).some(c => isOff(c)); // Hearth off = no filtering and no monitoring
 const isOff = c => c.offUntil === 'forever' || (typeof c.offUntil === 'number' && c.offUntil > now());
 const canSeeClass = (u, c) => c && (u.role === 'admin' || c.teacherId === u.id);
 const canSeeStudent = (u, sid) => u.role === 'admin' || S().classes.some(c => c.teacherId === u.id && c.studentIds.includes(sid));
@@ -83,20 +114,34 @@ function configFor(sid) {
   const cls = classesFor(sid);
   const off = cls.filter(isOff);
   const watch = cls.some(c => watchers.has(c.id));
-  if (off.length) return { mode: 'off', watch, offClass: off.map(c => c.name).join(', '), school: S().settings.schoolName };
+  if (off.length) return { mode: 'off', watch: false, monitor: false, offClass: off.map(c => c.name).join(', '), school: S().settings.schoolName,
+    passInfo: { destinations: S().passSettings.destinations, classes: cls.map(c => ({ id: c.id, name: c.name })) } };
   const pol = policyOf(st.policyId);
-  const blockedCats = [...new Set([...pol.blockedCats, ...FIXED])];
+  const after = afterHours(pol);
+  const blockedCats = [...new Set([...(after ? pol.schedule.blockedCats : pol.blockedCats), ...FIXED])];
   const classAllow = cls.flatMap(c => c.allowSites || []);
   const focus = cls.filter(c => c.focus);
   const lock = S().locks[sid] || null;
+  const allowOnly = pol.allowOnly && !after;
+  const allowedKnown = allowOnly ? domainsFor(Object.keys(CATEGORIES).filter(c => !blockedCats.includes(c))) : [];
   return {
-    mode: lock ? 'lock' : focus.length ? 'focus' : 'filter',
+    mode: lock ? 'lock' : focus.length ? 'focus' : allowOnly ? 'allowonly' : 'filter',
+    monitor: true,
+    afterHours: after,
+    keywords: pol.keywords || [],
+    blockPaths: pathPart(pol.block),
+    allowPaths: pathPart(pol.allow),
+    allowOnlyDomains: [...new Set([...allowedKnown, ...domainPart(pol.allow), ...classAllow])],
+    youtube: pol.youtube || 'moderate',
+    blockDownloads: !!pol.blockDownloads,
+    blockMessage: S().settings.blockMessage || '',
+    passInfo: { destinations: S().passSettings.destinations, classes: cls.map(c => ({ id: c.id, name: c.name })) },
     lock,
     watch,
     safeSearch: pol.safeSearch !== false,
     blockedCats,
-    blockDomains: [...new Set([...domainsFor(blockedCats), ...pol.block])].filter(d => !pol.allow.includes(d) && !classAllow.includes(d)),
-    allowDomains: [...new Set([...pol.allow, ...classAllow])],
+    blockDomains: [...new Set([...domainsFor(blockedCats), ...domainPart(pol.block)])].filter(d => !pol.allow.includes(d) && !classAllow.includes(d)),
+    allowDomains: [...new Set([...domainPart(pol.allow), ...classAllow])],
     focusDomains: [...new Set(focus.flatMap(c => c.focusSites || []))],
     focusClass: focus.map(c => c.name).join(', '),
     riskDomains: domainsFor(FIXED),
@@ -114,7 +159,8 @@ function cfgFast(sid) {
   const cfg = configFor(sid);
   const v = { cfg, exp: now() + 30e3, sets: {
     block: new Set(cfg.blockDomains || []), allow: new Set(cfg.allowDomains || []), risk: new Set(cfg.riskDomains || []),
-    focus: new Set([...(cfg.focusDomains || []), ...dns.APPLE_ESSENTIAL, ...dns.FOCUS_SUPPORT]), apple: new Set(dns.APPLE_ESSENTIAL)
+    focus: new Set([...(cfg.focusDomains || []), ...dns.APPLE_ESSENTIAL, ...dns.FOCUS_SUPPORT]), apple: new Set(dns.APPLE_ESSENTIAL),
+    allowOnly: new Set([...(cfg.allowOnlyDomains || []), ...dns.APPLE_ESSENTIAL, ...dns.FOCUS_SUPPORT])
   } };
   cfgCache.set(sid, v);
   return v;
@@ -132,8 +178,9 @@ function dnsDecision(sid, name, selfHost) {
   if (matchIn(name, sets.risk)) return { action: 'block', reason: categoryOf(name) };
   if (cfg.mode === 'lock') return matchIn(name, sets.apple) ? { action: 'allow' } : { action: 'block', reason: 'Paused by teacher' };
   if (cfg.mode === 'focus') { if (!matchIn(name, sets.focus)) return { action: 'block', reason: 'Class focus' }; }
+  else if (cfg.mode === 'allowonly') { if (!matchIn(name, sets.allowOnly)) return { action: 'block', reason: 'Not on the approved list' }; }
   else if (!matchIn(name, sets.allow) && matchIn(name, sets.block)) return { action: 'block', reason: categoryOf(name) };
-  const t = cfg.safeSearch ? dns.safeTarget(name) : null;
+  const t = dns.safeTarget(name, cfg.safeSearch, cfg.youtube);
   return t ? { action: 'safe', target: t } : { action: 'allow' };
 }
 
@@ -175,8 +222,9 @@ function ipadView(sid) {
   return { online: now() - l.lastSeen < 3 * 60e3, lastSeen: l.lastSeen, recent: l.recent };
 }
 function liveView(sid) {
-  const l = liveOf(sid);
-  return { studentId: sid, online: l.online, tabs: l.tabs, thumb: null, lastSeen: l.lastSeen, locked: !!S().locks[sid], ipad: ipadView(sid) };
+  const l = liveOf(sid), off = monitoringOff(sid), ip = ipadView(sid);
+  return { studentId: sid, online: l.online, tabs: off ? [] : l.tabs, thumb: null, lastSeen: l.lastSeen, locked: !!S().locks[sid],
+    ipad: ip && off ? { ...ip, recent: [] } : ip, hearthOff: off };
 }
 function emitLive(sid) { toTeachers(sid, { type: 'live', ...liveView(sid) }); }
 
@@ -253,7 +301,7 @@ app.get('/api/bootstrap', auth, (req, res) => {
   res.json({
     me: pub(u),
     settings: {
-      schoolName: S().settings.schoolName, retentionDays: S().settings.retentionDays,
+      schoolName: S().settings.schoolName, retentionDays: S().settings.retentionDays, timezone: S().settings.timezone, blockMessage: S().settings.blockMessage,
       ...(isAdmin ? { enrollCode: S().settings.enrollCode } : {})
     },
     categories: Object.keys(CATEGORIES), fixed: FIXED,
@@ -266,7 +314,10 @@ app.get('/api/bootstrap', auth, (req, res) => {
     live: [...visible].map(liveView),
     extensionPackaged: fs.existsSync(path.join(PUBLIC, 'ext', 'extension.json'))
       ? JSON.parse(fs.readFileSync(path.join(PUBLIC, 'ext', 'extension.json'), 'utf8')) : null,
-    audit: isAdmin ? (S().audit || []).slice(-200).reverse() : []
+    audit: isAdmin ? (S().audit || []).slice(-200).reverse() : [],
+    passSettings: S().passSettings,
+    passes: S().passes.filter(p => visible.has(p.studentId) && (p.status === 'pending' || p.status === 'active' || dayKey(p.requestedAt) === localNow().day)),
+    prefs: u.prefs || {}
   });
 });
 
@@ -311,8 +362,10 @@ app.delete('/api/users/:id', auth, admin, (req, res) => {
 
 /* settings (admin) */
 app.put('/api/settings', auth, admin, (req, res) => {
-  const { schoolName, retentionDays, regenerateCode } = req.body || {};
+  const { schoolName, retentionDays, regenerateCode, timezone, blockMessage } = req.body || {};
   if (schoolName) S().settings.schoolName = String(schoolName).slice(0, 120);
+  if (timezone) { try { new Intl.DateTimeFormat('en-US', { timeZone: timezone }); S().settings.timezone = timezone; } catch { return bad(res, 'Unknown time zone'); } }
+  if (typeof blockMessage === 'string') { S().settings.blockMessage = blockMessage.slice(0, 300); pushConfig(S().students.map(s => s.id)); }
   if (retentionDays) S().settings.retentionDays = Math.max(1, Math.min(365, +retentionDays || 30));
   if (regenerateCode) S().settings.enrollCode = crypto.randomBytes(4).toString('hex').toUpperCase();
   log(req.user, 'settings', JSON.stringify({ schoolName, retentionDays, regenerateCode: !!regenerateCode }));
@@ -323,12 +376,21 @@ app.put('/api/settings', auth, admin, (req, res) => {
 function applyPolicy(p, body) {
   if (body.name) p.name = String(body.name).slice(0, 60);
   if (Array.isArray(body.blockedCats)) p.blockedCats = [...new Set([...body.blockedCats.filter(c => CATEGORIES[c]), ...FIXED])];
-  if (Array.isArray(body.block)) p.block = cleanList(body.block);
-  if (Array.isArray(body.allow)) p.allow = cleanList(body.allow);
+  if (Array.isArray(body.block)) p.block = cleanEntries(body.block);
+  if (Array.isArray(body.allow)) p.allow = cleanEntries(body.allow);
   if (typeof body.safeSearch === 'boolean') p.safeSearch = body.safeSearch;
+  if (Array.isArray(body.keywords)) p.keywords = [...new Set(body.keywords.map(k => String(k).trim().toLowerCase()).filter(k => k.length >= 3 && k.length <= 40 && !/[*^|]/.test(k)))].slice(0, 100);
+  if (typeof body.allowOnly === 'boolean') p.allowOnly = body.allowOnly;
+  if (['off', 'moderate', 'strict'].includes(body.youtube)) p.youtube = body.youtube;
+  if (typeof body.blockDownloads === 'boolean') p.blockDownloads = body.blockDownloads;
+  if (body.schedule && typeof body.schedule === 'object') {
+    const sc = body.schedule, t = v => /^\d{1,2}:\d{2}$/.test(v) ? v : null;
+    p.schedule = { enabled: !!sc.enabled, start: t(sc.start) || p.schedule.start, end: t(sc.end) || p.schedule.end, weekends: !!sc.weekends,
+      blockedCats: [...new Set([...(Array.isArray(sc.blockedCats) ? sc.blockedCats : p.schedule.blockedCats).filter(c => CATEGORIES[c]), ...FIXED])] };
+  }
 }
 app.post('/api/policies', auth, admin, (req, res) => {
-  const p = { id: id(), name: 'New policy', blockedCats: [...FIXED], block: [], allow: [], safeSearch: true };
+  const p = { id: id(), name: 'New policy', blockedCats: [...FIXED], block: [], allow: [], safeSearch: true, ...POLICY_DEFAULTS() };
   applyPolicy(p, req.body || {});
   S().policies.push(p); log(req.user, 'add policy', p.name);
   res.json(p);
@@ -457,7 +519,8 @@ app.post('/api/classes/:id/off', auth, (req, res) => {
   if (minutes === 0 || minutes === null) c.offUntil = null;
   else if (minutes === 'forever') c.offUntil = 'forever';
   else c.offUntil = now() + Math.max(1, Math.min(600, +minutes || 30)) * 60e3;
-  if (c.offUntil) { c.focus = false; c.studentIds.forEach(sid => delete S().locks[sid]); }
+  if (c.offUntil) { c.focus = false; c.studentIds.forEach(sid => { delete S().locks[sid]; liveOf(sid).tabs = []; const ip = ipadLive.get(sid); if (ip) ip.recent = []; }); }
+  c.studentIds.forEach(sid => cfgCache.delete(sid));
   log(req.user, c.offUntil ? 'hearth off' : 'hearth on', `${c.name}${c.offUntil && c.offUntil !== 'forever' ? ' until ' + new Date(c.offUntil).toISOString() : ''}`);
   pushConfig(c.studentIds);
   c.studentIds.forEach(emitLive);
@@ -547,6 +610,140 @@ app.post('/api/requests/:id', auth, (req, res) => {
   log(req.user, `request ${r.status}`, r.domain);
   toTeachers(r.studentId, { type: 'requestDone', id: r.id });
   res.json(r);
+});
+
+/* ---------- hall passes ---------- */
+const passOpen = p => p.status === 'pending' || p.status === 'active';
+const openPassOf = sid => S().passes.find(p => p.studentId === sid && passOpen(p));
+const todaysPasses = sid => S().passes.filter(p => p.studentId === sid && p.status !== 'denied' && dayKey(p.requestedAt) === localNow().day);
+const outInClass = cid => S().passes.filter(p => p.classId === cid && p.status === 'active').length;
+function notifyPass(p) {
+  toTeachers(p.studentId, { type: 'pass', pass: p });
+  toStudent(p.studentId, { type: 'pass', pass: p });
+}
+function startPass({ sid, classId, dest, minutes, by, byStudent }) {
+  const ps = S().passSettings;
+  if (openPassOf(sid)) return { error: 'This student already has a pass open' };
+  const d = ps.destinations.find(x => x.name === dest);
+  if (!d && byStudent) return { error: 'Pick a destination' };
+  const cls = classOf(classId) && classOf(classId).studentIds.includes(sid) ? classOf(classId) : classesFor(sid)[0];
+  const p = { id: id(), studentId: sid, classId: cls?.id || null, dest: String(dest || 'Other').slice(0, 40), minutes: Math.max(1, Math.min(120, +minutes || d?.minutes || 5)),
+    requestedAt: now(), startedAt: null, endedAt: null, status: 'pending', by: by || null };
+  if (byStudent && todaysPasses(sid).length >= ps.dailyLimit) { p.status = 'denied'; p.note = `Daily limit of ${ps.dailyLimit} reached`; }
+  else if (!byStudent) { p.status = 'active'; p.startedAt = now(); }
+  else if (!ps.requireApproval && (!p.classId || outInClass(p.classId) < ps.maxOutPerClass)) { p.status = 'active'; p.startedAt = now(); }
+  else if (!ps.requireApproval) p.note = 'Waiting: too many students out';
+  S().passes.push(p);
+  if (S().passes.length > 20000) S().passes = S().passes.slice(-15000);
+  store.save(); notifyPass(p);
+  return { pass: p };
+}
+function endPass(p, by) {
+  if (!passOpen(p)) return;
+  p.status = p.startedAt ? 'ended' : 'cancelled'; p.endedAt = now(); p.endedBy = by;
+  store.save(); notifyPass(p);
+  // Let the next waiting student in this class go automatically when approval isn't required.
+  if (p.classId && !S().passSettings.requireApproval) {
+    const next = S().passes.find(x => x.classId === p.classId && x.status === 'pending' && x.note?.startsWith('Waiting'));
+    if (next && outInClass(p.classId) < S().passSettings.maxOutPerClass) { next.status = 'active'; next.startedAt = now(); next.note = null; store.save(); notifyPass(next); }
+  }
+}
+app.post('/api/passes', auth, (req, res) => {
+  const { studentId, dest, minutes, classId } = req.body || {};
+  if (!canSeeStudent(req.user, studentId)) return bad(res, 'Not found', 404);
+  const r = startPass({ sid: studentId, classId, dest, minutes, by: req.user.name });
+  if (r.error) return bad(res, r.error);
+  log(req.user, 'issue pass', `${studentOf(studentId)?.email}: ${dest}`);
+  res.json(r.pass);
+});
+app.post('/api/passes/:id', auth, (req, res) => {
+  const p = S().passes.find(x => x.id === req.params.id);
+  if (!p || !canSeeStudent(req.user, p.studentId)) return bad(res, 'Not found', 404);
+  const a = req.body?.action;
+  if (a === 'approve' && p.status === 'pending') { p.status = 'active'; p.startedAt = now(); p.note = null; p.by = req.user.name; }
+  else if (a === 'deny' && p.status === 'pending') { p.status = 'denied'; p.endedAt = now(); p.by = req.user.name; }
+  else if (a === 'end') return endPass(p, req.user.name), res.json(p);
+  else if (a === 'extend' && p.status === 'active') p.minutes = Math.min(120, p.minutes + 5);
+  else return bad(res, 'That pass can’t be changed now');
+  store.save(); notifyPass(p);
+  res.json(p);
+});
+app.get('/api/passes', auth, (req, res) => {
+  const since = now() - Math.min(365, +req.query.days || 7) * 864e5;
+  res.json(S().passes.filter(p => p.requestedAt >= since && canSeeStudent(req.user, p.studentId) && (!req.query.studentId || p.studentId === req.query.studentId)).slice(-3000));
+});
+app.put('/api/pass-settings', auth, admin, (req, res) => {
+  const b = req.body || {}, ps = S().passSettings;
+  if (Array.isArray(b.destinations)) ps.destinations = b.destinations.map(d => ({ name: String(d.name || '').trim().slice(0, 40), minutes: Math.max(1, Math.min(120, +d.minutes || 5)) })).filter(d => d.name).slice(0, 20);
+  if (b.maxOutPerClass != null) ps.maxOutPerClass = Math.max(1, Math.min(30, +b.maxOutPerClass || 1));
+  if (b.dailyLimit != null) ps.dailyLimit = Math.max(1, Math.min(30, +b.dailyLimit || 1));
+  if (typeof b.requireApproval === 'boolean') ps.requireApproval = b.requireApproval;
+  log(req.user, 'hall pass settings', JSON.stringify(ps));
+  pushConfig(S().students.map(s => s.id));
+  res.json(ps);
+});
+
+/* ---------- per-user dashboard layout ---------- */
+app.put('/api/me/prefs', auth, (req, res) => {
+  const pr = JSON.stringify(req.body?.prefs || {});
+  if (pr.length > 8000) return bad(res, 'Too large');
+  req.user.prefs = JSON.parse(pr); store.save();
+  res.json({ ok: true });
+});
+
+/* ---------- reports ---------- */
+app.get('/api/reports', auth, async (req, res) => {
+  const days = Math.max(1, Math.min(90, +req.query.days || 7));
+  let ids;
+  if (req.query.classId) { const c = classOf(req.query.classId); if (!canSeeClass(req.user, c)) return bad(res, 'Not found', 404); ids = c.studentIds; }
+  else ids = req.user.role === 'admin' ? S().students.map(s => s.id) : [...new Set(S().classes.filter(c => c.teacherId === req.user.id).flatMap(c => c.studentIds))];
+  const since = days === 1 ? new Date().setHours(0, 0, 0, 0) : now() - days * 864e5;
+  const ev = await store.queryEvents(ids, since);
+  const sites = new Map(), cats = new Map(), blocked = new Map(), stu = new Map();
+  for (const e of ev) {
+    const s = stu.get(e.studentId) || { studentId: e.studentId, visits: 0, blocked: 0 }; stu.set(e.studentId, s);
+    if (e.blocked) { s.blocked++; blocked.set(e.domain, (blocked.get(e.domain) || 0) + 1); continue; }
+    s.visits++;
+    const x = sites.get(e.domain) || { domain: e.domain, category: e.category, count: 0, students: new Set() };
+    x.count++; x.students.add(e.studentId); sites.set(e.domain, x);
+    cats.set(e.category, (cats.get(e.category) || 0) + 1);
+  }
+  const set = new Set(ids);
+  const ps = S().passes.filter(p => set.has(p.studentId) && p.requestedAt >= since && p.status !== 'denied');
+  const byDest = {}, byStu = {}; let mins = 0, done = 0;
+  for (const p of ps) { byDest[p.dest] = (byDest[p.dest] || 0) + 1; byStu[p.studentId] = (byStu[p.studentId] || 0) + 1; if (p.endedAt && p.startedAt) { mins += (p.endedAt - p.startedAt) / 60e3; done++; } }
+  res.json({
+    days, totals: { visits: ev.filter(e => !e.blocked).length, blocked: ev.filter(e => e.blocked).length, students: ids.length, active: stu.size },
+    topSites: [...sites.values()].sort((a, b) => b.count - a.count).slice(0, 25).map(x => ({ ...x, students: x.students.size })),
+    categories: [...cats].map(([category, count]) => ({ category, count })).sort((a, b) => b.count - a.count),
+    topBlocked: [...blocked].map(([domain, count]) => ({ domain, count })).sort((a, b) => b.count - a.count).slice(0, 15),
+    byStudent: [...stu.values()].sort((a, b) => b.blocked - a.blocked || b.visits - a.visits),
+    passes: { count: ps.length, avgMinutes: done ? Math.round(mins / done * 10) / 10 : 0,
+      byDest: Object.entries(byDest).map(([dest, count]) => ({ dest, count })).sort((a, b) => b.count - a.count),
+      byStudent: Object.entries(byStu).map(([studentId, count]) => ({ studentId, count })).sort((a, b) => b.count - a.count).slice(0, 15),
+      overdue: ps.filter(p => p.startedAt && ((p.endedAt || now()) - p.startedAt) > p.minutes * 60e3).length }
+  });
+});
+
+/* ---------- "check a site" for a policy ---------- */
+app.get('/api/policies/:id/test', auth, (req, res) => {
+  const p = S().policies.find(x => x.id === req.params.id);
+  if (!p) return bad(res, 'Not found', 404);
+  let url = String(req.query.url || '').trim(); if (!/^https?:\/\//.test(url)) url = 'https://' + url;
+  const h = hostOf(url); if (!h) return bad(res, 'Enter a web address');
+  const path = (h + new URL(url).pathname).replace(/\/+$/, '');
+  const under = (list) => list.find(e => { const d = e.split('/')[0]; const hostOk = h === d || h.endsWith('.' + d); return hostOk && (!e.includes('/') || path.startsWith(e) || path.startsWith('www.' + e)); });
+  const cat = categoryOf(h), after = afterHours(p), cats = [...new Set([...(after ? p.schedule.blockedCats : p.blockedCats), ...FIXED])];
+  const flat = (() => { try { return decodeURIComponent(url.replace(/\+/g, ' ')); } catch { return url; } })().toLowerCase().replace(/[_-]/g, ' ');
+  const kw = (p.keywords || []).find(k => flat.includes(k));
+  let result = 'allowed', reason = 'Not blocked by any rule';
+  if (FIXED.includes(cat)) { result = 'blocked'; reason = `${cat} is always blocked`; }
+  else if (under(p.allow)) reason = `On the Always allow list (${under(p.allow)})`;
+  else if (under(p.block)) { result = 'blocked'; reason = `On the Block list (${under(p.block)})`; }
+  else if (kw) { result = 'blocked'; reason = `Contains the keyword “${kw}” (Chromebooks only)`; }
+  else if (cats.includes(cat)) { result = 'blocked'; reason = `${cat} category is blocked${after ? ' after hours' : ''}`; }
+  else if (p.allowOnly && !after && cat === 'Uncategorized') { result = 'blocked'; reason = 'Allow-only mode: not a known approved site'; }
+  res.json({ url, host: h, category: cat, result, reason, afterHours: after });
 });
 
 /* activity */
@@ -654,6 +851,18 @@ app.get('/ipad/:code/hearth.mobileconfig', (req, res) => {
       <key>PayloadUUID</key><string>${u2}</string>
       <key>PayloadVersion</key><integer>1</integer>
     </dict>
+    <dict>
+      <key>FullScreen</key><true/>
+      <key>Icon</key><data>${fs.readFileSync(path.join(PUBLIC, 'icon.png')).toString('base64')}</data>
+      <key>IsRemovable</key><true/>
+      <key>Label</key><string>Hall Pass</string>
+      <key>URL</key><string>${xml(baseUrl(req))}/s/${token}</string>
+      <key>PayloadDisplayName</key><string>Hall Pass</string>
+      <key>PayloadIdentifier</key><string>org.hearth.webclip.${u2}</string>
+      <key>PayloadType</key><string>com.apple.webClip.managed</string>
+      <key>PayloadUUID</key><string>${crypto.randomUUID().toUpperCase()}</string>
+      <key>PayloadVersion</key><integer>1</integer>
+    </dict>
   </array>
   <key>PayloadDescription</key><string>${school} web filter. Your teachers can see which websites this iPad visits.</string>
   <key>PayloadDisplayName</key><string>Hearth (${school})</string>
@@ -666,6 +875,27 @@ app.get('/ipad/:code/hearth.mobileconfig', (req, res) => {
 </dict>
 </plist>`);
 });
+
+function portalDevice(token) { const d = deviceFromToken(token); return d && studentOf(d.studentId) ? d : null; }
+function portalState(sid) {
+  const ps = S().passSettings;
+  return { name: studentOf(sid).name, school: S().settings.schoolName, destinations: ps.destinations, requireApproval: ps.requireApproval,
+    classes: classesFor(sid).map(c => ({ id: c.id, name: c.name })), pass: openPassOf(sid) || null,
+    last: [...S().passes].reverse().find(p => p.studentId === sid) || null, used: todaysPasses(sid).length, limit: ps.dailyLimit };
+}
+app.get('/api/s/:token', (req, res) => { const d = portalDevice(req.params.token); if (!d) return res.status(403).json({ error: 'Not set up' }); res.json(portalState(d.studentId)); });
+app.post('/api/s/:token/pass', (req, res) => {
+  const d = portalDevice(req.params.token); if (!d) return res.status(403).json({ error: 'Not set up' });
+  const r = startPass({ sid: d.studentId, classId: req.body?.classId, dest: req.body?.dest, byStudent: true });
+  if (r.error) return bad(res, r.error);
+  res.json(portalState(d.studentId));
+});
+app.post('/api/s/:token/back', (req, res) => {
+  const d = portalDevice(req.params.token); if (!d) return res.status(403).json({ error: 'Not set up' });
+  const p = openPassOf(d.studentId); if (p) endPass(p, 'student');
+  res.json(portalState(d.studentId));
+});
+app.get('/s/:token', (req, res) => res.sendFile(path.join(PUBLIC, 'student.html')));
 
 const dnsSeen = new Map(); // sid|domain -> ts (avoid logging every repeat lookup)
 async function handleDns(req, res, qbuf) {
@@ -691,6 +921,7 @@ async function handleDns(req, res, qbuf) {
   res.send(out);
   // Log page-level lookups only: known sites or anything blocked, at most once per 2 minutes per site.
   if (q.qtype !== dns.T.A && q.qtype !== dns.T.AAAA) return;
+  if (monitoringOff(sid)) { l.recent = []; if (!wasOnline) emitLive(sid); return; }
   const cat = categoryOf(name), blocked = dec.action === 'block' ? dec.reason || 'Blocked' : null;
   if (cat === 'Uncategorized' && !blocked) { if (!wasOnline) emitLive(sid); return; }
   const domain = name.replace(/^www\./, ''), key = sid + '|' + domain;
@@ -702,7 +933,7 @@ async function handleDns(req, res, qbuf) {
   toTeachers(sid, { type: 'event', ...ev });
   emitLive(sid);
 }
-app.post('/dns-query/:token', express.raw({ type: '*/*', limit: '4kb' }), (req, res) => handleDns(req, res, req.body));
+app.post('/dns-query/:token', express.raw({ type: () => true, limit: '4kb' }), (req, res) => Buffer.isBuffer(req.body) ? handleDns(req, res, req.body) : res.status(400).end());
 app.get('/dns-query/:token', (req, res) => {
   try { handleDns(req, res, Buffer.from(String(req.query.dns || ''), 'base64url')); } catch { res.status(400).end(); }
 });
@@ -745,13 +976,16 @@ wss.on('connection', (ws, req) => {
       deviceSockets.get(ws.sid).add(ws);
       const l = liveOf(ws.sid); l.online = true; l.lastSeen = now();
       ws.send(JSON.stringify({ type: 'config', config: configFor(ws.sid) }));
+      ws.send(JSON.stringify({ type: 'pass', pass: openPassOf(ws.sid) || [...S().passes].reverse().find(p => p.studentId === ws.sid) || null }));
       emitLive(ws.sid);
       return;
     }
     if (!ws.sid) return;
     const sid = ws.sid, l = liveOf(sid);
     l.lastSeen = now();
-    if (m.type === 'tabs' && Array.isArray(m.tabs)) {
+    const quiet = monitoringOff(sid); // while Hearth is off, nothing about browsing is kept or shown
+    if (quiet && (m.type === 'tabs' || m.type === 'thumb' || m.type === 'nav')) { if (l.tabs.length) { l.tabs = []; emitLive(sid); } }
+    else if (m.type === 'tabs' && Array.isArray(m.tabs)) {
       l.tabs = m.tabs.slice(0, 40).map(t => ({ id: +t.id, url: String(t.url || '').slice(0, 1000), title: String(t.title || '').slice(0, 200), active: !!t.active, blocked: t.blocked || null }));
       emitLive(sid);
     } else if (m.type === 'thumb' && typeof m.data === 'string' && m.data.startsWith('data:image/jpeg') && m.data.length < 400e3) {
@@ -765,6 +999,11 @@ wss.on('connection', (ws, req) => {
       const ev = { ts: now(), studentId: sid, domain: hostOf(url), url, title: String(m.title || ''), category: categoryOf(url), blocked: m.blocked ? String(m.blocked).slice(0, 60) : null };
       await store.addEvent(ev);
       toTeachers(sid, { type: 'event', ...ev });
+    } else if (m.type === 'passRequest') {
+      const r = startPass({ sid, classId: m.classId, dest: m.dest, byStudent: true });
+      if (r.error) ws.send(JSON.stringify({ type: 'passError', error: r.error }));
+    } else if (m.type === 'passBack') {
+      const p = openPassOf(sid); if (p) endPass(p, 'student');
     } else if (m.type === 'request') {
       const domain = normDomain(hostOf(String(m.url || '')));
       if (!validDomain(domain)) return;
@@ -803,6 +1042,14 @@ setInterval(() => {
     }
   }
 }, 15e3);
+const lastAfter = new Map();
+setInterval(() => {
+  for (const pol of S().policies) {
+    const a = afterHours(pol);
+    if (lastAfter.has(pol.id) && lastAfter.get(pol.id) !== a) pushConfig(S().students.filter(s => policyOf(s.policyId).id === pol.id).map(s => s.id));
+    lastAfter.set(pol.id, a);
+  }
+}, 60e3);
 const purge = () => store.purgeEvents(now() - S().settings.retentionDays * 864e5).catch(e => console.error(e));
 setInterval(purge, 3600e3); purge();
 

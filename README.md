@@ -20,6 +20,26 @@ A free, self-hosted web filter and classroom tool for school Chromebooks and iPa
 | Approve or deny unblock requests | Click “Ask my teacher” on a blocked page |
 | Review today’s browsing timeline and each student’s last 7 days | — |
 
+**Hearth on/off:** a teacher can switch Hearth off for a class for 30 minutes, 1 hour, or until switched back on. While it’s off, nothing is blocked, and screens, tabs and browsing are **not visible or recorded** for those students. Hall passes keep working.
+
+**Hall passes:** students ask for a pass from the Chromebook toolbar icon or the iPad’s Hall Pass home-screen icon. Teachers approve or deny it, or issue a pass directly. Each pass has a timer (shown as overdue when time runs out), and teachers can add 5 minutes or end it. Admins set the destinations and their time limits, how many students can be out per class at once, a daily limit per student, and whether passes need approval. Passes show on the classroom page, the timeline, each student’s page and in Reports.
+
+**Customizable classroom page:** choose which cards appear (Class at a glance, Live screens, Hall passes, Unblock requests, Recent blocks, Top sites today, Today’s browsing). You can reorder them, make any card full width, set the screen tile size and sort order, hide offline students, and pick which class opens first. The layout is saved per teacher. **Big view** shows every screen at a large size.
+
+**More views:** each student has a full page with their live screen and tabs (with an Open button for each tab), searchable browsing history (today, 7 or 30 days, blocked only), hall pass history and devices. **Reports** cover a class or the whole school over today, 7, 30 or 90 days: top sites, categories, most-blocked sites, a student table, and hall pass statistics.
+
+**Filter controls for each policy:**
+- Blocked categories, plus a separate after-hours set with start and end times and weekends, in the school’s time zone
+- Block and allow lists that accept paths, e.g. `youtube.com/shorts` or `reddit.com/r/learnmath`
+- Blocked keywords in web addresses and searches
+- Allow-only mode: only allowed categories’ known sites and the Always allow list
+- SafeSearch, and YouTube restriction (off, moderate or strict)
+- Block risky downloads (.exe, .apk, .dmg, .msi, scripts, torrents and similar)
+- “Check a site” to see exactly why an address is blocked or allowed
+- A custom message on the block page (Setup & devices)
+
+Keywords, paths and download blocking work on Chromebooks only. Everything else also works on iPads.
+
 Admins also manage staff accounts, students (CSV import), and filter policies (12 categories, block and allow lists, and SafeSearch for Google, Bing and DuckDuckGo plus YouTube Restricted Mode). Proxy/VPN, Gambling and Adult are always blocked.
 
 Hearth does **not** take attendance. It only shows whether a Chromebook is online.
