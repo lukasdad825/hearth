@@ -1,0 +1,16 @@
+@font-face{font-family:N;src:local("Nunito Sans"),local("Segoe UI")}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;font:14px/1.5 "Nunito Sans",-apple-system,"Segoe UI",Roboto,sans-serif;color:#3b4357;background:#f7f8fb}
+.wrap{min-height:100%;display:flex;align-items:center;justify-content:center;padding:30px;text-align:center}
+.card{background:#fff;border:1px solid #e8ecf2;border-radius:8px;box-shadow:0 10px 40px rgba(60,80,120,.08);padding:36px 40px;max-width:520px;width:100%}
+h1{font-size:24px;margin:14px 0 6px}
+p{color:#5d677c;margin:0 0 8px}
+.muted{color:#9aa3b4;font-size:12.5px}
+.chip{display:inline-block;background:#dff4ee;color:#43b08f;font-weight:700;font-size:12px;padding:5px 12px;border-radius:14px}
+.btn{display:inline-block;border:1px solid #e8ecf2;background:#fff;color:#5d677c;border-radius:5px;padding:9px 18px;font:inherit;font-size:14px;cursor:pointer;margin:4px}
+.btn.pri{background:#3d9cf5;border-color:#3d9cf5;color:#fff}
+textarea{width:100%;border:1px solid #e8ecf2;border-radius:5px;padding:8px 10px;font:inherit;font-size:13px;min-height:70px;margin:10px 0 4px;resize:vertical}
+input{width:100%;border:1px solid #e8ecf2;border-radius:5px;padding:8px 10px;font:inherit;margin:4px 0 12px}
+label{display:block;text-align:left;font-size:12.5px;color:#5d677c}
+.blk h1{color:#d76a6a}.blk .ico{color:#d76a6a}
+.lock .ico{color:#f6a272}

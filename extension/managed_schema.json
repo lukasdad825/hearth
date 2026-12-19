@@ -1,0 +1,7 @@
+{
+  "type": "object",
+  "properties": {
+    "serverUrl": { "title": "Hearth server URL", "description": "e.g. https://hearth.yourschool.org", "type": "string" },
+    "enrollCode": { "title": "Enrollment code", "description": "From Setup & devices in the Hearth dashboard", "type": "string" }
+  }
+}

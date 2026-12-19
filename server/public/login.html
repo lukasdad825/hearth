@@ -1,0 +1,12 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign in · Hearth</title><link rel="stylesheet" href="/app.css"></head><body>
+<div class="auth"><div class="top"><div class="burger"><i></i><i></i><i></i></div><div class="brand">Hearth<span>Classroom &amp; Filter</span></div></div>
+<form id="f"><h1>Staff sign in</h1><p>Use the account your Hearth admin created for you.</p>
+<label class="field">Email<input name="email" type="email" autocomplete="username" required autofocus></label>
+<label class="field">Password<input name="password" type="password" autocomplete="current-password" required></label>
+<div class="err" id="err"></div><button class="btn pri">Sign in</button></form></div>
+<script>
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));
+const r=await fetch('/api/login',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+if(r.ok)location.href='/app.html';else document.getElementById('err').textContent=(await r.json()).error||'Sign-in failed';};
+</script></body></html>

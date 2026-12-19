@@ -1,0 +1,14 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Set up · Hearth</title><link rel="stylesheet" href="/app.css"></head><body>
+<div class="auth"><div class="top"><div class="burger"><i></i><i></i><i></i></div><div class="brand">Hearth<span>Classroom &amp; Filter</span></div></div>
+<form id="f"><h1>Set up Hearth</h1><p>Create the first admin account for your school. You can add teachers afterward.</p>
+<label class="field">School name<input name="schoolName" required></label>
+<label class="field">Your name<input name="name" required></label>
+<label class="field">Your email<input name="email" type="email" autocomplete="username" required></label>
+<label class="field">Password <small>(at least 10 characters)</small><input name="password" type="password" minlength="10" autocomplete="new-password" required></label>
+<div class="err" id="err"></div><button class="btn pri">Create admin account</button></form></div>
+<script>
+document.getElementById('f').onsubmit=async e=>{e.preventDefault();const b=Object.fromEntries(new FormData(e.target));
+const r=await fetch('/api/setup',{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(b)});
+if(r.ok)location.href='/app.html';else document.getElementById('err').textContent=(await r.json()).error||'Setup failed';};
+</script></body></html>
