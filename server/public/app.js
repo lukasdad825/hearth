@@ -661,4 +661,24 @@ document.addEventListener('keydown', e => {
 setInterval(() => { if (openPasses().some(p => p.status === 'active') && !$('#scrim').classList.contains('open')) { const el = $('#w-passes'); if (el && cls()) el.innerHTML = wPasses(cls()); } }, 1000);
 setInterval(() => { if (V.view === 'class' && !$('#scrim').classList.contains('open')) renderWidgets(); }, 60e3);
 
+/* menu button */
+const small = () => matchMedia('(max-width:980px)').matches;
+function setNav(open) {
+  const app = $('#app');
+  if (small()) app.classList.toggle('nav-open', open);
+  else { app.classList.toggle('nav-collapsed', !open); try { localStorage.setItem('hearthNav', open ? 'open' : 'closed'); } catch {} }
+  $('#burger').setAttribute('aria-expanded', String(open));
+}
+const navIsOpen = () => small() ? $('#app').classList.contains('nav-open') : !$('#app').classList.contains('nav-collapsed');
+$('#burger').addEventListener('click', e => { e.stopPropagation(); setNav(!navIsOpen()); });
+$('#navscrim').addEventListener('click', () => setNav(false));
+$('#side').addEventListener('click', e => { if (small() && e.target.closest('[data-go],[data-cls],[data-stu],[data-act]')) setNav(false); });
+document.addEventListener('keydown', e => {
+  if (e.target.matches('input,textarea,select')) return;
+  if (e.key === 'Escape' && small() && navIsOpen()) setNav(false);
+  if (e.key.toLowerCase() === 'm' && !$('#scrim').classList.contains('open')) setNav(!navIsOpen());
+});
+try { if (localStorage.getItem('hearthNav') === 'closed' && !small()) setNav(false); } catch {}
+$('#burger').setAttribute('aria-expanded', String(navIsOpen()));
+
 load().then(connect);
