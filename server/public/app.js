@@ -99,6 +99,7 @@ async function loadEvents() {
 function go(view, id) {
   if (view === 'class' && id) V.classId = id;
   if (view === 'student') V.studentId = id;
+  if (V.view !== view) V.expanded = null;
   V.view = view; closeModal(); render(); watch();
   if (view === 'class') loadEvents();
   window.scrollTo(0, 0);
@@ -660,6 +661,40 @@ document.addEventListener('keydown', e => {
 // Tick pass timers every second; refresh the page's relative times every minute.
 setInterval(() => { if (openPasses().some(p => p.status === 'active') && !$('#scrim').classList.contains('open')) { const el = $('#w-passes'); if (el && cls()) el.innerHTML = wPasses(cls()); } }, 1000);
 setInterval(() => { if (V.view === 'class' && !$('#scrim').classList.contains('open')) renderWidgets(); }, 60e3);
+
+/* expand any card to fill the screen */
+const EXPAND_SVG = '<svg viewBox="0 0 12 12"><path d="M7 1h4v4M5 11H1V7M11 1 7.2 4.8M1 11l3.8-3.8" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+const SHRINK_SVG = '<svg viewBox="0 0 12 12"><path d="M11 5H7V1M1 7h4v4M7 5l4-4M5 7l-4 4" fill="none" stroke="currentColor" stroke-width="1.3"/></svg>';
+function decorateCards() {
+  document.querySelectorAll('#main section.card').forEach((card, i) => {
+    if (!card.dataset.card) card.dataset.card = card.querySelector('[id^="w-"]')?.id || card.dataset.pol || `${V.view}-${i}`;
+    const h = card.querySelector(':scope > .card-h');
+    if (!h || h.querySelector('.xbtn')) return;
+    const b = document.createElement('button');
+    b.className = 'xbtn'; b.dataset.act = 'expand'; b.dataset.on = 'false'; b.title = 'Expand (Esc to close)'; b.innerHTML = EXPAND_SVG;
+    let acts = h.querySelector(':scope > .acts');
+    if (!acts) { const extra = [...h.children].filter(x => x.tagName !== 'H2'); acts = document.createElement('div'); acts.className = 'acts'; extra.forEach(x => acts.appendChild(x)); h.appendChild(acts); }
+    acts.appendChild(b);
+  });
+  applyExpanded();
+}
+function applyExpanded() {
+  let found = false;
+  document.querySelectorAll('#main section.card').forEach(card => {
+    const on = !!V.expanded && card.dataset.card === V.expanded;
+    card.classList.toggle('expanded', on); if (on) found = true;
+    const b = card.querySelector('.xbtn'); if (b && b.dataset.on !== String(on)) { b.dataset.on = String(on); b.innerHTML = on ? SHRINK_SVG : EXPAND_SVG; b.title = on ? 'Shrink (Esc)' : 'Expand (Esc to close)'; }
+  });
+  if (!found) V.expanded = null;
+  document.body.classList.toggle('has-expanded', found);
+  let sc = $('#xscrim');
+  if (found && !sc) { sc = document.createElement('div'); sc.id = 'xscrim'; sc.className = 'xscrim'; sc.onclick = () => { V.expanded = null; applyExpanded(); }; document.body.appendChild(sc); }
+  if (!found && sc) sc.remove();
+}
+ACT.expand = el => { const k = el.closest('section.card').dataset.card; V.expanded = V.expanded === k ? null : k; applyExpanded(); };
+new MutationObserver(() => decorateCards()).observe($('#main'), { childList: true, subtree: true });
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && V.expanded && !$('#scrim').classList.contains('open')) { V.expanded = null; applyExpanded(); } }, true);
+document.addEventListener('dblclick', e => { const h2 = e.target.closest('#main section.card > .card-h h2'); if (h2) ACT.expand(h2); });
 
 /* menu button */
 const small = () => matchMedia('(max-width:980px)').matches;

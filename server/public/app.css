@@ -107,7 +107,7 @@ a{color:var(--blue-ink)}
 .legend i{display:inline-block;width:14px;height:7px;border-radius:2px;margin-right:5px;vertical-align:middle}
 .tip{position:fixed;z-index:40;background:#fff;border:1px solid var(--line);border-radius:3px;box-shadow:0 8px 24px rgba(60,80,120,.13);padding:8px 10px;font-size:11px;pointer-events:none;max-width:260px;display:none}
 .tip b{display:block;font-weight:600}
-.scrim{position:fixed;inset:0;background:rgba(40,52,78,.25);display:none;align-items:center;justify-content:center;z-index:20;padding:20px}
+.scrim{position:fixed;inset:0;background:rgba(40,52,78,.25);display:none;align-items:center;justify-content:center;z-index:30;padding:20px}
 .scrim.open{display:flex}
 .modal{background:#fff;border-radius:4px;width:620px;max-width:100%;max-height:calc(100vh - 40px);overflow:auto;box-shadow:0 20px 60px rgba(40,52,78,.2)}
 .mh{display:flex;align-items:center;gap:10px;padding:14px 18px;border-bottom:1px solid var(--line)}
@@ -175,3 +175,17 @@ table.t select{border:1px solid var(--line);border-radius:3px;padding:3px 6px;ba
 .auth .err{color:var(--rose-ink);min-height:18px;font-size:12px;margin-bottom:8px}
 .auth .btn{width:100%;padding:9px}
 .field input[type=checkbox]{display:inline-block;width:auto;margin:0}
+
+/* expand any card to fill the screen */
+.card{position:relative}
+.xbtn{border:1px solid var(--line);background:#fff;color:var(--ink2);border-radius:3px;width:26px;height:24px;padding:0;display:inline-grid;place-items:center;flex:none}
+.xbtn:hover{border-color:#cfd6e2;color:var(--blue-ink)}
+.xbtn svg{width:12px;height:12px}
+.card-h .xwrap{display:flex;gap:6px;align-items:center}
+.card.expanded{position:fixed;inset:16px;z-index:22;overflow:auto;box-shadow:0 20px 60px rgba(40,52,78,.25);margin:0!important;padding:18px 22px}
+.xscrim{position:fixed;inset:0;background:rgba(40,52,78,.3);z-index:21}
+body.has-expanded{overflow:hidden}
+.card.expanded .screens{grid-template-columns:repeat(auto-fill,minmax(320px,1fr))}
+.card.expanded .screens.t-s{grid-template-columns:repeat(auto-fill,minmax(230px,1fr))}
+.card.expanded .lane,.card.expanded .tlname{height:40px}
+.card.expanded .card-h h2{font-size:15px}
