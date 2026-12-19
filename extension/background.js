@@ -5,7 +5,7 @@
 
 const RULE = { LOCK: 1, BLOCK_ALL: 2, BLOCK: 3, ALLOW: 4, RISK: 5, G_OK: 10, G_FIX: 11, B_OK: 12, B_FIX: 13, D_OK: 14, D_FIX: 15, YT: 16 };
 const ESSENTIAL = ['accounts.google.com', 'accounts.youtube.com', 'login.microsoftonline.com'];
-let ws = null, cfg = null, connecting = false, thumbTimer = null, tabsTimer = null, lastNav = {};
+let ws = null, cfg = null, connecting = false, thumbTimer = null, tabsTimer = null, lastNav = {}, lastThumbSize = 0;
 
 /* ---------- settings ---------- */
 async function settings() {
@@ -210,17 +210,19 @@ chrome.webNavigation.onCompleted.addListener(async d => {
 });
 
 /* ---------- screen pictures (only while a teacher has the class open) ---------- */
-function startThumbs() { if (!thumbTimer) { thumbTimer = setInterval(captureThumb, 6000); captureThumb(); } }
-function stopThumbs() { clearInterval(thumbTimer); thumbTimer = null; }
+function startThumbs() { if (!thumbTimer) { thumbTimer = setInterval(captureThumb, 8000); captureThumb(); } }
+function stopThumbs() { clearInterval(thumbTimer); thumbTimer = null; lastThumbSize = 0; }
 async function captureThumb() {
   try {
     const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] });
     const dataUrl = await chrome.tabs.captureVisibleTab(win.id, { format: 'jpeg', quality: 60 });
     const bmp = await createImageBitmap(await (await fetch(dataUrl)).blob());
-    const w = 640, h = Math.round(bmp.height * w / bmp.width);
+    const w = 420, h = Math.round(bmp.height * w / bmp.width); // small pictures keep the free hosting tier's bandwidth low
     const cv = new OffscreenCanvas(w, h);
     cv.getContext('2d').drawImage(bmp, 0, 0, w, h);
-    const blob = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.6 });
+    const blob = await cv.convertToBlob({ type: 'image/jpeg', quality: 0.5 });
+    if (blob.size === lastThumbSize) return; // screen unchanged
+    lastThumbSize = blob.size;
     const buf = new Uint8Array(await blob.arrayBuffer());
     let bin = ''; for (let i = 0; i < buf.length; i += 0x8000) bin += String.fromCharCode(...buf.subarray(i, i + 0x8000));
     send({ type: 'thumb', data: 'data:image/jpeg;base64,' + btoa(bin) });

@@ -1,10 +1,11 @@
 # Hearth — Classroom & Filter
 
-A self-hosted web filter and classroom tool for school Chromebooks.
+A free, self-hosted web filter and classroom tool for school Chromebooks and iPads.
 
 - **Server** (`server/`): Node + Express + WebSockets. Stores data in Postgres (`DATABASE_URL`) or, for local testing, JSON files in `server/data/`.
 - **Dashboard**: for teachers and admins, served by the server at `/`.
 - **Extension** (`extension/`): a Manifest V3 Chrome extension that is force-installed on student Chromebooks.
+- **iPad filter**: a built-in DNS-over-HTTPS filter. Each iPad installs a free configuration profile that sends its lookups to Hearth.
 
 ## What it does
 
@@ -23,14 +24,45 @@ Admins also manage staff accounts, students (CSV import), and filter policies (1
 
 Hearth does **not** take attendance. It only shows whether a Chromebook is online.
 
-## Deploy on Render
+## iPads
 
-1. Push this repo to GitHub.
-2. In Render, choose **New → Blueprint** and pick the repo. `render.yaml` creates the web service and a Postgres database.
-3. Set `STUDENT_EMAIL_DOMAIN` (for example `students.yourschool.org`) so only school accounts can enroll.
+iPads can’t run Chrome extensions, so Hearth filters them at the DNS level.
+
+1. In the dashboard, open a student and choose **Set up an iPad**.
+2. Open the link on the iPad in Safari, download the profile, and install it in Settings.
+3. Under **Settings → General → VPN & Device Management → DNS**, make sure **Hearth** is selected.
+
+| Works on iPad | Not possible over DNS (use Apple’s free **Classroom** app) |
+|---|---|
+| Category filter, block and allow lists | Screen pictures |
+| SafeSearch (Google, Bing, DuckDuckGo) and YouTube Restricted Mode | Tab lists, closing tabs |
+| Class focus, the Hearth on/off switch | Pushing a website |
+| **Pause** (blocks all browsing except Apple services) | Locking the screen |
+| Sites-visited history and online status | |
+
+Notes:
+- Filtering is by domain. A blocked site simply won’t load; there is no block page or “Ask my teacher” button on iPad.
+- During Class focus, add any extra domains a focus site needs (for example its CDN) to the class’s focus list.
+- On unmanaged iPads the student can remove the profile, and that iPad then shows as offline. With an MDM, push the same profile to supervised iPads so it can’t be removed.
+- Apple Classroom’s unmanaged nearby classes need no MDM. Students join with a 4-digit code in Settings → Classroom.
+
+## Deploy for free (Render + Neon)
+
+Everything here runs on free tiers:
+
+1. **Database:** create a free project at neon.tech and copy its connection string. (Render’s free Postgres is deleted after 30 days, so it isn’t used.)
+2. **Code:** push this repo to GitHub.
+3. **Server:** in Render, choose **New → Blueprint** and pick the repo. `render.yaml` creates a free web service. Paste the Neon connection string as `DATABASE_URL`, and set `STUDENT_EMAIL_DOMAIN` (for example `students.yourschool.org`).
 4. Open the service URL. The first visit asks you to create the admin account.
 
-Use a paid plan for the web service. Free services sleep when idle, which disconnects every Chromebook.
+What the free tier means in practice:
+- The server sleeps after 15 minutes with no traffic and takes about a minute to wake. Connected Chromebooks and iPads keep it awake during the school day; it sleeps overnight, which also saves free hours (750 per month, enough for one service).
+- Neon’s free plan gives 1 GB of storage. Keep the history setting (Setup & devices) at 30 days or less.
+- Screen pictures are the biggest bandwidth cost. They are small (420 px), sent only when the screen changes, only to a teacher who has that class open, and paused when the dashboard tab is hidden. Watch outbound bandwidth on Render’s billing page. With no card on file, Render suspends free services rather than charging you.
+
+### Free alternative with no limits: host it yourself
+
+Hearth runs on any computer with Node 20, for example a spare school desktop. Run `cd server && npm install && npm start`. Data is kept in `server/data/` (no database needed). To give it a public https address for free, use a Cloudflare Tunnel.
 
 ## Package the extension
 
@@ -40,7 +72,7 @@ On a computer with Google Chrome, run this from the repo root after the server i
 node scripts/pack-extension.mjs https://YOUR-HEARTH-URL
 ```
 
-This writes `server/public/ext/hearth.crx` and `extension.json`, and creates `hearth-extension-key.pem`. **Keep the .pem private and back it up.** Every future update must be signed with it, or Chromebooks will treat the update as a different extension. Commit the `.crx` and `.json` (the `.pem` is gitignored), then redeploy.
+Self-hosting the extension is free; there is no Chrome Web Store fee. This writes `server/public/ext/hearth.crx` and `extension.json`, and creates `hearth-extension-key.pem`. **Keep the .pem private and back it up.** Every future update must be signed with it, or Chromebooks will treat the update as a different extension. Commit the `.crx` and `.json` (the `.pem` is gitignored), then redeploy.
 
 ## Install on Chromebooks (Google Admin)
 

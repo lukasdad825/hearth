@@ -7,6 +7,7 @@ import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import * as store from './store.js';
 import { CATEGORIES, FIXED, categoryOf, hostOf, domainsFor } from './categories.js';
+import * as dns from './dns.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC = path.join(__dirname, '..', 'public');
@@ -19,6 +20,8 @@ await store.init();
 if (!S().settings.secret) { S().settings.secret = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex'); store.save(); }
 if (!S().settings.enrollCode) { S().settings.enrollCode = crypto.randomBytes(4).toString('hex').toUpperCase(); store.save(); }
 if (!S().settings.retentionDays) { S().settings.retentionDays = 30; store.save(); }
+S().ipadLinks = S().ipadLinks || [];
+S().devices.forEach(d => { if (!d.id) d.id = crypto.randomBytes(6).toString('hex'); if (!d.kind) d.kind = 'chromebook'; });
 if (!S().policies.length) {
   S().policies.push({ id: 'default', name: 'Default', blockedCats: [...FIXED], block: [], allow: [], safeSearch: true });
   store.save();
@@ -103,6 +106,37 @@ function configFor(sid) {
   };
 }
 
+/* ---------- per-student lookup sets (used by the iPad DNS filter) ---------- */
+const cfgCache = new Map(); // sid -> { cfg, sets, exp }
+function cfgFast(sid) {
+  const hit = cfgCache.get(sid);
+  if (hit && hit.exp > now()) return hit;
+  const cfg = configFor(sid);
+  const v = { cfg, exp: now() + 30e3, sets: {
+    block: new Set(cfg.blockDomains || []), allow: new Set(cfg.allowDomains || []), risk: new Set(cfg.riskDomains || []),
+    focus: new Set([...(cfg.focusDomains || []), ...dns.APPLE_ESSENTIAL, ...dns.FOCUS_SUPPORT]), apple: new Set(dns.APPLE_ESSENTIAL)
+  } };
+  cfgCache.set(sid, v);
+  return v;
+}
+function matchIn(name, set) {
+  let h = name;
+  while (h) { if (set.has(h)) return h; const i = h.indexOf('.'); if (i < 0) return null; h = h.slice(i + 1); }
+  return null;
+}
+// Decide what an iPad's DNS lookup gets: { action: 'allow'|'block'|'safe', reason, target }
+function dnsDecision(sid, name, selfHost) {
+  if (name === selfHost) return { action: 'allow' };
+  const { cfg, sets } = cfgFast(sid);
+  if (cfg.mode === 'off' || cfg.mode === 'unassigned') return { action: 'allow' };
+  if (matchIn(name, sets.risk)) return { action: 'block', reason: categoryOf(name) };
+  if (cfg.mode === 'lock') return matchIn(name, sets.apple) ? { action: 'allow' } : { action: 'block', reason: 'Paused by teacher' };
+  if (cfg.mode === 'focus') { if (!matchIn(name, sets.focus)) return { action: 'block', reason: 'Class focus' }; }
+  else if (!matchIn(name, sets.allow) && matchIn(name, sets.block)) return { action: 'block', reason: categoryOf(name) };
+  const t = cfg.safeSearch ? dns.safeTarget(name) : null;
+  return t ? { action: 'safe', target: t } : { action: 'allow' };
+}
+
 /* ---------- realtime ---------- */
 const live = new Map();      // studentId -> { online, tabs, thumb, thumbTs, lastSeen }
 const deviceSockets = new Map(); // studentId -> Set(ws)
@@ -132,11 +166,17 @@ function toStudent(sid, msg) {
   return n;
 }
 function pushConfig(sids) {
-  for (const sid of new Set(sids)) toStudent(sid, { type: 'config', config: configFor(sid) });
+  for (const sid of new Set(sids)) { cfgCache.delete(sid); toStudent(sid, { type: 'config', config: configFor(sid) }); }
+}
+const ipadLive = new Map(); // sid -> { lastSeen, recent: [{domain, ts, blocked}], emitAt }
+function ipadView(sid) {
+  const l = ipadLive.get(sid);
+  if (!l) return null;
+  return { online: now() - l.lastSeen < 3 * 60e3, lastSeen: l.lastSeen, recent: l.recent };
 }
 function liveView(sid) {
   const l = liveOf(sid);
-  return { studentId: sid, online: l.online, tabs: l.tabs, thumb: l.thumb, lastSeen: l.lastSeen, locked: !!S().locks[sid] };
+  return { studentId: sid, online: l.online, tabs: l.tabs, thumb: null, lastSeen: l.lastSeen, locked: !!S().locks[sid], ipad: ipadView(sid) };
 }
 function emitLive(sid) { toTeachers(sid, { type: 'live', ...liveView(sid) }); }
 
@@ -219,7 +259,8 @@ app.get('/api/bootstrap', auth, (req, res) => {
     categories: Object.keys(CATEGORIES), fixed: FIXED,
     policies: S().policies,
     classes: classes.map(c => ({ ...c, off: isOff(c) })),
-    students: S().students.map(s => ({ id: s.id, email: s.email, name: s.name, policyId: s.policyId, visible: visible.has(s.id) })),
+    students: S().students.map(s => ({ id: s.id, email: s.email, name: s.name, policyId: s.policyId, visible: visible.has(s.id),
+      devices: visible.has(s.id) ? S().devices.filter(d => d.studentId === s.id).map(d => ({ id: d.id, kind: d.kind, created: d.created, lastSeen: d.lastSeen || null })) : [] })),
     users: isAdmin ? S().users.map(pub) : S().users.filter(x => x.id === u.id).map(pub),
     requests: S().requests.filter(r => r.status === 'pending' && visible.has(r.studentId)),
     live: [...visible].map(liveView),
@@ -533,15 +574,138 @@ app.post('/api/device/enroll', (req, res) => {
   if (allowed && !e.endsWith('@' + allowed)) return bad(res, 'Only school accounts can enroll', 403);
   const s = upsertStudent(e);
   const token = crypto.randomBytes(32).toString('base64url');
-  S().devices.push({ token: crypto.createHash('sha256').update(token).digest('hex'), studentId: s.id, created: now() });
+  S().devices.push({ id: crypto.randomBytes(6).toString('hex'), kind: 'chromebook', token: crypto.createHash('sha256').update(token).digest('hex'), studentId: s.id, created: now() });
+  devCache.clear();
   if (S().devices.length > 50000) S().devices = S().devices.slice(-40000);
   store.save();
   res.json({ token, studentId: s.id });
 });
+const devCache = new Map();
 function deviceFromToken(token) {
   const h = crypto.createHash('sha256').update(String(token || '')).digest('hex');
-  return S().devices.find(d => d.token === h);
+  if (!devCache.has(h)) devCache.set(h, S().devices.find(d => d.token === h) || null);
+  return devCache.get(h);
 }
+
+/* ---------- iPads: setup links, profiles and the DNS filter ---------- */
+const LINK_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+app.post('/api/students/:id/ipad-link', auth, (req, res) => {
+  const sid = req.params.id;
+  if (!canSeeStudent(req.user, sid)) return bad(res, 'Not found', 404);
+  const code = Array.from(crypto.randomBytes(8), b => LINK_ALPHABET[b % LINK_ALPHABET.length]).join('');
+  S().ipadLinks = S().ipadLinks.filter(l => l.expires > now());
+  S().ipadLinks.push({ code, studentId: sid, expires: now() + 48 * 3600e3, by: req.user.email });
+  log(req.user, 'ipad setup link', studentOf(sid)?.email);
+  res.json({ code, url: `${baseUrl(req)}/ipad/${code}`, expires: now() + 48 * 3600e3 });
+});
+app.delete('/api/devices/:id', auth, (req, res) => {
+  const d = S().devices.find(x => x.id === req.params.id);
+  if (!d || !canSeeStudent(req.user, d.studentId)) return bad(res, 'Not found', 404);
+  S().devices = S().devices.filter(x => x !== d); devCache.clear();
+  if (d.kind === 'ipad' && !S().devices.some(x => x.studentId === d.studentId && x.kind === 'ipad')) ipadLive.delete(d.studentId);
+  log(req.user, 'remove device', `${d.kind} ${studentOf(d.studentId)?.email}`);
+  for (const ws of deviceSockets.get(d.studentId) || []) ws.close();
+  res.json({ ok: true });
+});
+const baseUrl = req => `${req.headers['x-forwarded-proto'] || req.protocol}://${req.get('host')}`;
+const linkOf = code => S().ipadLinks.find(l => l.code === String(code).toUpperCase() && l.expires > now());
+const page = (title, body) => `<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${title}</title><link rel="stylesheet" href="/app.css"></head><body><div class="auth" style="max-width:520px"><div class="top"><div class="burger"><i></i><i></i><i></i></div><div class="brand">Hearth<span>${(S().settings.schoolName || '').replace(/[<>&"]/g, '')}</span></div></div><div style="padding:22px 26px 26px">${body}</div></div></body></html>`;
+app.get('/ipad/:code', (req, res) => {
+  const l = linkOf(req.params.code);
+  if (!l) return res.status(404).send(page('Link expired', '<h1 style="font-size:18px">This setup link has expired</h1><p class="muted">Ask your teacher for a new one.</p>'));
+  const s = studentOf(l.studentId);
+  res.send(page('Set up this iPad', `<span class="chip c-mint">Managed by Hearth</span>
+    <h1 style="font-size:20px;margin:14px 0 6px">Set up this iPad for ${String(s?.name || '').replace(/[<>&"]/g, '')}</h1>
+    <p style="color:var(--ink2)">This iPad will use your school’s web filter. Your teachers can see which websites this iPad visits.</p>
+    <ol style="line-height:1.9;padding-left:20px;color:var(--ink2)">
+      <li>Open this page in <b>Safari</b>, then tap <b>Download profile</b> and choose <b>Allow</b>.</li>
+      <li>Open <b>Settings</b>, tap <b>Profile Downloaded</b> near the top, then tap <b>Install</b>.</li>
+      <li>Go to <b>Settings → General → VPN &amp; Device Management → DNS</b> and make sure <b>Hearth</b> is selected.</li>
+    </ol>
+    <a class="btn pri" style="display:block;text-align:center;text-decoration:none;padding:10px" href="/ipad/${l.code}/hearth.mobileconfig">Download profile</a>
+    <p class="muted" style="margin-top:14px;font-size:12px">This link works for 48 hours.</p>`));
+});
+const xml = s => String(s).replace(/[<>&]/g, c => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;' }[c]));
+app.get('/ipad/:code/hearth.mobileconfig', (req, res) => {
+  const l = linkOf(req.params.code);
+  if (!l || !studentOf(l.studentId)) return res.status(404).send('This setup link has expired.');
+  const token = crypto.randomBytes(24).toString('base64url');
+  S().devices.push({ id: crypto.randomBytes(6).toString('hex'), kind: 'ipad', token: crypto.createHash('sha256').update(token).digest('hex'), studentId: l.studentId, created: now() });
+  devCache.clear(); store.save();
+  log(null, 'ipad profile downloaded', studentOf(l.studentId).email);
+  const u1 = crypto.randomUUID().toUpperCase(), u2 = crypto.randomUUID().toUpperCase();
+  const school = xml(S().settings.schoolName || 'School');
+  res.type('application/x-apple-aspen-config').setHeader('Content-Disposition', 'attachment; filename="hearth.mobileconfig"');
+  res.send(`<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>PayloadContent</key>
+  <array>
+    <dict>
+      <key>DNSSettings</key>
+      <dict>
+        <key>DNSProtocol</key><string>HTTPS</string>
+        <key>ServerURL</key><string>${xml(baseUrl(req))}/dns-query/${token}</string>
+      </dict>
+      <key>PayloadDisplayName</key><string>Hearth web filter</string>
+      <key>PayloadIdentifier</key><string>org.hearth.dns.${u2}</string>
+      <key>PayloadType</key><string>com.apple.dnsSettings.managed</string>
+      <key>PayloadUUID</key><string>${u2}</string>
+      <key>PayloadVersion</key><integer>1</integer>
+    </dict>
+  </array>
+  <key>PayloadDescription</key><string>${school} web filter. Your teachers can see which websites this iPad visits.</string>
+  <key>PayloadDisplayName</key><string>Hearth (${school})</string>
+  <key>PayloadIdentifier</key><string>org.hearth.profile.${u1}</string>
+  <key>PayloadOrganization</key><string>${school}</string>
+  <key>PayloadRemovalDisallowed</key><false/>
+  <key>PayloadType</key><string>Configuration</string>
+  <key>PayloadUUID</key><string>${u1}</string>
+  <key>PayloadVersion</key><integer>1</integer>
+</dict>
+</plist>`);
+});
+
+const dnsSeen = new Map(); // sid|domain -> ts (avoid logging every repeat lookup)
+async function handleDns(req, res, qbuf) {
+  const d = deviceFromToken(req.params.token);
+  if (!d || d.kind !== 'ipad' || !studentOf(d.studentId)) return res.status(403).end();
+  let q;
+  try { q = dns.parseQuery(qbuf); } catch { return res.status(400).end(); }
+  const sid = d.studentId;
+  d.lastSeen = now();
+  let l = ipadLive.get(sid);
+  if (!l) { l = { lastSeen: 0, recent: [], emitAt: 0 }; ipadLive.set(sid, l); }
+  const wasOnline = now() - l.lastSeen < 3 * 60e3;
+  l.lastSeen = now();
+  const name = q.name.replace(/\.$/, '');
+  const dec = dnsDecision(sid, name, req.get('host').split(':')[0]);
+  let out;
+  try {
+    if (dec.action === 'block') out = dns.blockedAnswer(qbuf, q);
+    else if (dec.action === 'safe') out = await dns.rewriteTo(qbuf, q, dec.target);
+    else out = await dns.forward(qbuf, q);
+  } catch { out = dns.buildResponse(qbuf, q, [], 2); } // SERVFAIL
+  res.type('application/dns-message').setHeader('Cache-Control', 'max-age=30');
+  res.send(out);
+  // Log page-level lookups only: known sites or anything blocked, at most once per 2 minutes per site.
+  if (q.qtype !== dns.T.A && q.qtype !== dns.T.AAAA) return;
+  const cat = categoryOf(name), blocked = dec.action === 'block' ? dec.reason || 'Blocked' : null;
+  if (cat === 'Uncategorized' && !blocked) { if (!wasOnline) emitLive(sid); return; }
+  const domain = name.replace(/^www\./, ''), key = sid + '|' + domain;
+  if (now() - (dnsSeen.get(key) || 0) < 120e3) { if (!wasOnline) emitLive(sid); return; }
+  dnsSeen.set(key, now()); if (dnsSeen.size > 50000) dnsSeen.clear();
+  l.recent = [{ domain, ts: now(), blocked }, ...l.recent.filter(r => r.domain !== domain)].slice(0, 8);
+  const ev = { ts: now(), studentId: sid, domain, url: 'https://' + domain + '/', title: '', category: cat, blocked, device: 'ipad' };
+  store.addEvent(ev).catch(() => {});
+  toTeachers(sid, { type: 'event', ...ev });
+  emitLive(sid);
+}
+app.post('/dns-query/:token', express.raw({ type: '*/*', limit: '4kb' }), (req, res) => handleDns(req, res, req.body));
+app.get('/dns-query/:token', (req, res) => {
+  try { handleDns(req, res, Buffer.from(String(req.query.dns || ''), 'base64url')); } catch { res.status(400).end(); }
+});
 
 /* ---------- websockets ---------- */
 const server = http.createServer(app);
@@ -590,9 +754,11 @@ wss.on('connection', (ws, req) => {
     if (m.type === 'tabs' && Array.isArray(m.tabs)) {
       l.tabs = m.tabs.slice(0, 40).map(t => ({ id: +t.id, url: String(t.url || '').slice(0, 1000), title: String(t.title || '').slice(0, 200), active: !!t.active, blocked: t.blocked || null }));
       emitLive(sid);
-    } else if (m.type === 'thumb' && typeof m.data === 'string' && m.data.startsWith('data:image/jpeg') && m.data.length < 1.2e6) {
-      l.thumb = m.data; l.thumbTs = now();
-      emitLive(sid);
+    } else if (m.type === 'thumb' && typeof m.data === 'string' && m.data.startsWith('data:image/jpeg') && m.data.length < 400e3) {
+      // Screen pictures go only to dashboards that have this student's class open (saves bandwidth).
+      const data = JSON.stringify({ type: 'thumb', studentId: sid, data: m.data });
+      const sent = new Set();
+      for (const c of classesFor(sid)) for (const w of watchers.get(c.id) || []) if (!sent.has(w) && w.readyState === 1) { w.send(data); sent.add(w); }
     } else if (m.type === 'nav') {
       const url = String(m.url || '');
       if (!/^https?:/.test(url)) return;

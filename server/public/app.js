@@ -46,14 +46,16 @@ function connect() {
   ws.onclose = () => setTimeout(connect, 3000);
   ws.onmessage = e => {
     const m = JSON.parse(e.data);
-    if (m.type === 'live') { LIVE.set(m.studentId, m); scheduleScreens(); if (openStudent === m.studentId) renderStudentModal(); }
+    if (m.type === 'live') { const prev = LIVE.get(m.studentId); LIVE.set(m.studentId, { ...m, thumb: m.online ? prev?.thumb || null : null }); scheduleScreens(); if (openStudent === m.studentId) renderStudentModal(); }
+    else if (m.type === 'thumb') { const l = LIVE.get(m.studentId); if (l && l.online) { l.thumb = m.data; scheduleScreens(); if (openStudent === m.studentId) renderStudentModal(); } }
     else if (m.type === 'event') { if (cls()?.studentIds.includes(m.studentId)) { EVENTS.push(m); scheduleScreens(); } }
     else if (m.type === 'request') { D.requests.push(m.request); if (V.view === 'class') render(); toast('New unblock request'); }
     else if (m.type === 'requestDone') { D.requests = D.requests.filter(r => r.id !== m.id); if (V.view === 'class') render(); }
     else if (m.type === 'refresh') load();
   };
 }
-function watch() { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'watch', classId: V.view === 'class' ? V.classId : null })); }
+function watch() { if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'watch', classId: V.view === 'class' && !document.hidden ? V.classId : null })); }
+document.addEventListener('visibilitychange', watch); // no screen pictures while this tab is hidden
 let raf = null; function scheduleScreens() { if (raf) return; raf = setTimeout(() => { raf = null; if (V.view === 'class' && !$('#scrim').classList.contains('open') || openStudent) renderClassroomLive(); }, 400); }
 
 async function loadEvents() {
@@ -80,7 +82,7 @@ function renderSide() {
     <div class="who"><div class="av">${initials(D.me.name)}</div><h3>${esc(D.me.name)}</h3><p>${D.me.role === 'admin' ? 'Administrator' : 'Teacher'}</p></div>
     <ul class="navl">${nav.map(([k, l]) => `<li><a href="#" data-go="${k}" class="${V.view === k ? 'cur' : ''}">${l}</a></li>`).join('')}<li><a href="#" data-act="logout">Sign out</a></li></ul>
     <div class="sec"><h4>Classes</h4><div class="chips">${D.classes.map(x => `<button class="chip ${pal(x.id)} ${x.id === V.classId && V.view === 'class' ? 'sel' : ''}" data-cls="${x.id}">${esc(x.name)}</button>`).join('') || '<span class="muted" style="font-size:11.5px">No classes yet</span>'}</div></div>
-    ${c && V.view === 'class' ? `<div class="sec"><h4>Students${c.period ? ' · ' + esc(c.period) : ''}</h4><ul class="devlist">${c.studentIds.map(id => { const s = student(id); if (!s) return ''; const l = LIVE.get(id) || {}; return `<li data-stu="${id}"><span class="dot ${l.locked ? 'lock' : l.online ? '' : 'off'}"></span>${esc(s.name)}<small>${l.online ? 'Online' : 'Offline'}</small></li>`; }).join('') || '<li class="muted">No students yet</li>'}</ul></div>` : ''}
+    ${c && V.view === 'class' ? `<div class="sec"><h4>Students${c.period ? ' · ' + esc(c.period) : ''}</h4><ul class="devlist">${c.studentIds.map(id => { const s = student(id); if (!s) return ''; const l = LIVE.get(id) || {}; return `<li data-stu="${id}"><span class="dot ${l.locked ? 'lock' : anyOn(id) ? '' : 'off'}"></span>${esc(s.name)}<small>${l.online ? 'Online' : ipadOn(id) ? 'iPad' : 'Offline'}</small></li>`; }).join('') || '<li class="muted">No students yet</li>'}</ul></div>` : ''}
     <div class="notice"><b>Visible monitoring</b>Student Chromebooks show a “Managed by Hearth” badge. Teachers can view screens at any time.</div>`;
 }
 function renderTop() {
@@ -93,6 +95,9 @@ function renderTop() {
     <button class="btn pri" data-act="push" title="Shortcut: P">Push URL</button>`;
   $('#app').classList.toggle('paused', !!c.off);
 }
+const ipadOn = id => !!LIVE.get(id)?.ipad?.online;
+const anyOn = id => !!LIVE.get(id)?.online || ipadOn(id);
+const hasIpad = id => (student(id)?.devices || []).some(d => d.kind === 'ipad');
 const allLocked = c => c.studentIds.length && c.studentIds.every(id => LIVE.get(id)?.locked);
 
 /* ---------- classroom ---------- */
@@ -118,7 +123,12 @@ function thumbHTML(id) {
   const l = LIVE.get(id) || {};
   const active = (l.tabs || []).find(t => t.active);
   let h;
-  if (!l.online) h = `<div class="ph"><b>Offline</b>Last seen ${ago(l.lastSeen)}</div>`;
+  if (!l.online && l.ipad?.online) {
+    h = `<div class="ph" style="justify-content:flex-start;align-items:stretch;text-align:left;padding:8px 10px"><b style="margin-bottom:2px">iPad · recent sites</b>${(l.ipad.recent || []).slice(0, 5).map(r => `<span style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis;${r.blocked ? 'color:var(--rose-ink)' : ''}">${r.blocked ? '⛔ ' : ''}${esc(r.domain)}</span>`).join('') || '<span>No sites yet</span>'}</div>`;
+    if (l.locked) h += `<div class="ph lck">${LOCK}<b>Internet paused</b></div>`;
+    return h;
+  }
+  if (!l.online) h = `<div class="ph"><b>Offline</b>Last seen ${ago(Math.max(l.lastSeen || 0, l.ipad?.lastSeen || 0))}</div>`;
   else if (active?.blocked) h = `<div class="ph blk"><b>Blocked page</b>${esc(host(active.blocked))}</div>`;
   else if (l.thumb) h = `<img src="${l.thumb}" alt="">`;
   else if (active) h = `<div class="ph"><b>${esc(active.title || host(active.url))}</b>${esc(host(active.url))}<span style="font-size:9.5px">Picture appears in a few seconds</span></div>`;
@@ -133,15 +143,15 @@ function renderClassroomLive() {
   if (!c.studentIds.length) {
     scr.innerHTML = `<div class="empty"><b>This roster is empty</b>Add students by their school email address.<br><button class="btn pri" data-act="editClass" data-id="${c.id}">Add students</button></div>`;
   } else {
-    const ids = [...c.studentIds].sort((a, b) => (+!!LIVE.get(b)?.online - +!!LIVE.get(a)?.online) || (student(a)?.name || '').localeCompare(student(b)?.name || ''));
+    const ids = [...c.studentIds].sort((a, b) => (+anyOn(b) - +anyOn(a)) || (student(a)?.name || '').localeCompare(student(b)?.name || ''));
     scr.innerHTML = `<div class="screens">${ids.map(id => {
       const s = student(id); if (!s) return '';
       const l = LIVE.get(id) || {}, active = (l.tabs || []).find(t => t.active);
       return `<div class="scr" data-stu="${id}">
-        <div class="scr-h"><span class="mini-av ${pal(id)}">${initials(s.name)}</span><div><b>${esc(s.name)}</b><small><span class="dot ${l.locked ? 'lock' : l.online ? '' : 'off'}"></span>${l.locked ? 'Locked' : l.online ? 'Online' : 'Offline'}</small></div></div>
+        <div class="scr-h"><span class="mini-av ${pal(id)}">${initials(s.name)}</span><div><b>${esc(s.name)}</b><small><span class="dot ${l.locked ? 'lock' : anyOn(id) ? '' : 'off'}"></span>${l.locked ? (l.online ? 'Locked' : 'Paused') : l.online ? 'Online' : ipadOn(id) ? 'Online · iPad' : 'Offline'}${hasIpad(id) && l.online ? ' · has iPad' : ''}</small></div></div>
         <div class="thumb">${thumbHTML(id)}</div>
         <div class="url">${l.online && active ? esc(host(active.url)) + ' · ' + l.tabs.length + ' tab' + (l.tabs.length === 1 ? '' : 's') : '&nbsp;'}</div>
-        <div class="acts"><button class="btn" data-act="lockOne" data-id="${id}" ${c.off ? 'disabled' : ''}>${l.locked ? 'Unlock' : 'Lock'}</button>
+        <div class="acts"><button class="btn" data-act="lockOne" data-id="${id}" ${c.off ? 'disabled' : ''} title="${!l.online && ipadOn(id) ? 'Pauses the iPad’s internet' : 'Locks the screen'}">${l.locked ? (!l.online && ipadOn(id) ? 'Resume' : 'Unlock') : (!l.online && ipadOn(id) ? 'Pause' : 'Lock')}</button>
         <button class="btn" data-act="closeActive" data-id="${id}" ${l.online && active ? '' : 'disabled'}>Close tab</button></div></div>`;
     }).join('')}</div>`;
   }
@@ -195,13 +205,16 @@ function renderStudentModal() {
   $('#modal').innerHTML = `<div class="mh"><span class="mini-av ${pal(id)}" style="width:30px;height:30px;font-size:12px">${initials(s.name)}</span>
     <h3>${esc(s.name)} <span class="muted" style="font-weight:400;font-size:12px">· ${esc(s.email)}</span></h3><button class="x" data-act="close">×</button></div>
     <div class="mb"><div class="thumb" style="aspect-ratio:16/9">${thumbHTML(id)}</div>
-    <div class="tabs">${!l.online ? '<div class="muted">Chromebook is offline</div>' : (l.tabs || []).map(t => `<div><span class="t">${t.blocked ? '⛔ ' : ''}${esc(t.title || t.url)} <span class="muted">${esc(host(t.blocked || t.url))}</span></span>${t.active ? '<span class="act">active</span>' : ''}<button class="x" style="font-size:15px" data-act="closeTab" data-id="${id}" data-tab="${t.id}" title="Close tab">×</button></div>`).join('') || '<div class="muted">No tabs open</div>'}</div>
-    <div class="see"><b style="color:var(--ink)">What ${esc(s.name)} sees:</b> a “Managed by Hearth” badge, and this notice at sign-in: “This Chromebook is managed by your school. Your teachers can see your open tabs and the sites you visit.”</div>
+    <div class="tabs">${!l.online ? `<div class="muted">${ipadOn(id) ? 'Using an iPad. iPads report sites visited, not tabs. Use Apple Classroom to view an iPad’s screen.' : 'Offline'}</div>` : (l.tabs || []).map(t => `<div><span class="t">${t.blocked ? '⛔ ' : ''}${esc(t.title || t.url)} <span class="muted">${esc(host(t.blocked || t.url))}</span></span>${t.active ? '<span class="act">active</span>' : ''}<button class="x" style="font-size:15px" data-act="closeTab" data-id="${id}" data-tab="${t.id}" title="Close tab">×</button></div>`).join('') || '<div class="muted">No tabs open</div>'}</div>
+    <div class="see"><b style="color:var(--ink)">What ${esc(s.name)} sees:</b> ${(s.devices || []).some(d => d.kind === 'chromebook') || !(s.devices || []).length ? 'On a Chromebook, a “Managed by Hearth” badge and this notice at sign-in: “This Chromebook is managed by your school. Your teachers can see your open tabs and the sites you visit.”' : ''} ${hasIpad(id) ? 'On an iPad, the setup page and the installed profile say: “Your teachers can see which websites this iPad visits.”' : ''}</div>
+    <h4 style="margin:16px 0 6px;font-size:12px">Devices</h4>
+    ${(s.devices || []).map(d => `<div class="rb"><span class="grow">${d.kind === 'ipad' ? 'iPad (web filter profile)' : 'Chromebook (extension)'} <span class="muted">· added ${new Date(d.created).toLocaleDateString()} · last seen ${ago(d.lastSeen)}</span></span><button class="btn sm danger" data-act="rmDevice" data-id="${d.id}">Remove</button></div>`).join('') || '<div class="muted">No devices yet. Chromebooks join automatically.</div>'}
+    <div id="ipadLink" style="margin-top:8px"><button class="btn sm" data-act="ipadLink" data-id="${id}">Set up an iPad for ${esc(s.name)}</button></div>
     <h4 style="margin:16px 0 6px;font-size:12px">Last 7 days</h4>
     <div style="max-height:180px;overflow:auto">${HIST.length ? HIST.slice(-60).reverse().map(e => `<div class="rb"><span class="grow">${e.blocked ? '⛔ ' : ''}${esc(e.title || e.domain)} <span class="muted">${esc(e.domain)}</span></span><time>${new Date(e.ts).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</time></div>`).join('') : '<div class="muted">No browsing recorded</div>'}</div></div>
     <div class="mf"><span class="sp"></span>
-      <button class="btn" data-act="lockOne" data-id="${id}" ${c?.off ? 'disabled' : ''}>${l.locked ? 'Unlock screen' : 'Lock screen'}</button>
-      <button class="btn pri" data-act="pushOne" data-id="${id}">Push URL</button></div>`;
+      <button class="btn" data-act="lockOne" data-id="${id}" ${c?.off ? 'disabled' : ''}>${l.locked ? 'Unlock' : 'Lock'}${hasIpad(id) ? (l.locked ? ' (and resume iPad)' : ' (and pause iPad)') : ' screen'}</button>
+      <button class="btn pri" data-act="pushOne" data-id="${id}" ${l.online ? '' : 'disabled'} title="Chromebooks only">Push URL</button></div>`;
 }
 function closeModal() { $('#scrim').classList.remove('open'); openStudent = null; }
 function modal(html) { openStudent = null; $('#modal').innerHTML = html; $('#scrim').classList.add('open'); setTimeout(() => $('#modal input,#modal textarea')?.focus(), 30); }
@@ -285,6 +298,14 @@ function viewSetup() {
       <li>In <b>Policy for extensions</b>, paste:<div class="code" style="margin:6px 0">${esc(managed)}</div></li>
       <li>Also force-install for students’ accounts only, and block <b>chrome://extensions</b> developer mode so it can’t be bypassed.</li>
     </ol></section>
+  <section class="card"><div class="card-h"><h2>iPads</h2></div>
+    <p style="margin-top:0">iPads can’t run Chrome extensions, so Hearth filters them through an encrypted DNS profile instead.</p>
+    <ul style="padding-left:18px;margin:0;line-height:1.8">
+      <li><b>Set up:</b> open a student (Classroom → click their name), choose <b>Set up an iPad</b>, and open the link on the iPad in Safari.</li>
+      <li><b>Works on iPads:</b> the category filter, block and allow lists, SafeSearch and YouTube Restricted Mode, Class focus, the Hearth on/off switch, “Pause” (blocks all browsing except Apple services), and sites-visited history.</li>
+      <li><b>Not possible through DNS:</b> screen pictures, tab lists, closing tabs and pushing sites. Use Apple’s free <b>Classroom</b> app for those. Its unmanaged nearby classes need no MDM.</li>
+      <li><b>Can students remove it?</b> On a personal or unmanaged iPad, yes. Hearth then shows that iPad as offline. To make it non-removable, push the same profile with your MDM to supervised iPads.</li>
+    </ul></section>
   <section class="card"><div class="card-h"><h2>Recent admin activity</h2></div>${D.audit.length ? D.audit.slice(0, 60).map(a => `<div class="rb"><span class="grow"><b style="font-weight:600">${esc(a.user)}</b> ${esc(a.action)} <span class="muted">${esc(a.detail || '')}</span></span><time>${new Date(a.ts).toLocaleString([], { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' })}</time></div>`).join('') : '<div class="empty" style="padding:16px">Nothing yet</div>'}</section></div>`;
 }
 function viewAccount() {
@@ -323,6 +344,13 @@ const ACT = {
   pushOne: el => pushForm(el.dataset.id),
   reqOk: async el => { const r = D.requests.find(x => x.id === el.dataset.id); await api('POST', `/api/requests/${r.id}`, { action: 'approve', classId: V.classId }); D.requests = D.requests.filter(x => x.id !== r.id); toast(`${r.domain} allowed for ${cls().name}`); load(); },
   reqDeny: async el => { await api('POST', `/api/requests/${el.dataset.id}`, { action: 'deny' }); D.requests = D.requests.filter(x => x.id !== el.dataset.id); renderClassroomLive(); toast('Request denied'); },
+  ipadLink: async el => {
+    const r = await api('POST', `/api/students/${el.dataset.id}/ipad-link`);
+    $('#ipadLink').innerHTML = `<div class="see" style="margin-top:0"><b style="color:var(--ink)">On the iPad, open this link in Safari:</b><div class="code" style="margin:6px 0;font-size:14px">${esc(r.url)}</div>
+      It walks the student through installing the web filter profile. The link works for 48 hours.<br><button class="btn sm" style="margin-top:6px" data-act="copy" data-text="${esc(r.url)}">Copy link</button></div>`;
+  },
+  copy: async el => { await navigator.clipboard.writeText(el.dataset.text).catch(() => {}); toast('Copied'); },
+  rmDevice: async el => { if (!confirm('Remove this device? It stops being filtered and monitored until it’s set up again.')) return; await api('DELETE', `/api/devices/${el.dataset.id}`); toast('Device removed'); await load(); if (openStudent) renderStudentModal(); },
   importCsv: async () => { const r = await api('POST', '/api/students/import', { csv: $('#csv').value }); toast(`Imported ${r.added}${r.skipped ? `, skipped ${r.skipped}` : ''}`); load(); },
   delStudent: async el => { if (!confirm('Delete this student and their browsing history?')) return; await api('DELETE', `/api/students/${el.dataset.id}`); toast('Student deleted'); load(); },
   togCat: el => { el.classList.toggle('blocked'); el.querySelector('small').textContent = el.classList.contains('blocked') ? 'blocked' : 'allowed'; },
@@ -353,7 +381,7 @@ function pushForm(one) {
   modal(`<div class="mh"><h3>Push a website</h3><button class="x" data-act="close">×</button></div><form id="pf"><div class="mb">
     <label class="field">Web address<input name="url" required placeholder="docs.google.com/..."></label>
     ${one ? '' : `<div class="field" style="margin-bottom:6px">Send to</div><div class="checks">${ids.map(id => { const s = student(id); const l = LIVE.get(id) || {}; return s ? `<label><input type="checkbox" value="${id}" ${l.online ? 'checked' : 'disabled'}>${esc(s.name)}</label>` : ''; }).join('')}</div>`}</div>
-    <div class="mf"><span class="muted" style="font-size:11px">Opens as a new active tab on online Chromebooks.</span><span class="sp"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn pri">Send</button></div></form>`);
+    <div class="mf"><span class="muted" style="font-size:11px">Opens as a new tab on online Chromebooks. iPads can’t receive pushed sites.</span><span class="sp"></span><button type="button" class="btn" data-act="close">Cancel</button><button class="btn pri">Send</button></div></form>`);
   $('#pf').onsubmit = async e => {
     e.preventDefault();
     const url = new FormData(e.target).get('url');
